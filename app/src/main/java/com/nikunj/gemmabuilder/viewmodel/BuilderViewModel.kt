@@ -1741,6 +1741,9 @@ ${retryNote ?: "Your previous response was incomplete. If the user asked a quest
                 // After a device dropped out mid-reply: carry on from the text already written.
                 (engine as? LlamaCppEngine)?.continueWith = continueReplyFrom
                 continueReplyFrom = null
+                val promptWatcher = viewModelScope.launch {
+                    engine.prefillProgress.collect { progress -> _uiState.update { it.copy(promptProgress = progress) } }
+                }
                 val result = runCatching {
                     engine.generate(sessionKey, message, assistantSystemPrompt(), thinking = uiState.value.thinkingEnabled, images = images,
                         thinkingBudget = thinkingBudget(uiState.value.thinkingLevel))
@@ -1775,6 +1778,8 @@ ${retryNote ?: "Your previous response was incomplete. If the user asked a quest
                         }
                 }
 
+                promptWatcher.cancel()
+                _uiState.update { it.copy(promptProgress = null) }
                 // Stopping early still keeps what was written; the session is reset by the engine.
                 val stopNote = (result.exceptionOrNull() as? StopGeneration)?.reason
                     // A device sharing the model dropped out: say why the reply ended early.

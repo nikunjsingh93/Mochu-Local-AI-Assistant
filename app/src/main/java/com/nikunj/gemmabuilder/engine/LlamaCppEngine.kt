@@ -7,6 +7,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -40,6 +41,8 @@ internal object LlamaCppNative {
     external fun nativeStartChat(handle: Long, systemPrompt: String)
     external fun nativeSendUser(handle: Long, userText: String, maxOutput: Int, thinking: Boolean, images: Array<String>): Int
     external fun nativeLoadVision(handle: Long, mmprojPath: String, nThreads: Int): Boolean
+    /** {tokens read, tokens to read} while a prompt is being processed; {0, 0} otherwise. */
+    external fun nativePrefillProgress(handle: Long): IntArray
     external fun nativeNextToken(handle: Long): ByteArray?
     external fun nativeTokenCount(handle: Long): Int
     external fun nativeFree(handle: Long)
@@ -73,6 +76,9 @@ class LlamaCppEngine(
     // llama.cpp contexts are not thread-safe, so every native call runs on this one thread.
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "llama-cpp") }
     private val dispatcher = executor.asCoroutineDispatcher()
+
+    private val prefill = kotlinx.coroutines.flow.MutableStateFlow<Pair<Int, Int>?>(null)
+    override val prefillProgress: kotlinx.coroutines.flow.StateFlow<Pair<Int, Int>?> get() = prefill
 
     @Volatile private var handle = 0L
     @Volatile private var sessionKey: String? = null
@@ -112,7 +118,12 @@ class LlamaCppEngine(
         val devices = DeviceCluster.prepareForLoad(context, java.io.File(modelPath).nameWithoutExtension, java.io.File(modelPath).length(), modelPath)
         // Leave a couple of cores for the UI; big.LITTLE phones gain little past four threads.
         // With other devices every step waits for the slowest thread, so only fast cores are used.
-        val threads = if (devices > 0) fastCoreCount() else (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 4)
+        // Big models are limited by compute, not memory, so they use every fast core.
+        val bigModel = java.io.File(modelPath).length() > 3L shl 30
+        val threads = when {
+            devices > 0 || bigModel -> fastCoreCount()
+            else -> (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 4)
+        }
         val kvType = savedKvCacheType(context)
         val loaded = try {
             LlamaCppNative.nativeLoad(modelPath, maxNumTokens, threads, kvType.ordinal)
@@ -156,7 +167,21 @@ class LlamaCppEngine(
         if (sharedWith > 0 && (lostDevice || !DeviceCluster.activeStillThere())) deviceGone()
         var finished = false
         try {
-            when (LlamaCppNative.nativeSendUser(h, message, contextSize / 2, thinking, if (supportsImages) images.toTypedArray() else emptyArray())) {
+            // Reading the prompt blocks this thread, so another one reports how far it has got.
+            val reader = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                while (true) {
+                    val (done, total) = LlamaCppNative.nativePrefillProgress(h).let { it[0] to it[1] }
+                    prefill.value = if (total > 0) done to total else null
+                    kotlinx.coroutines.delay(300)
+                }
+            }
+            val sent = try {
+                LlamaCppNative.nativeSendUser(h, message, contextSize / 2, thinking, if (supportsImages) images.toTypedArray() else emptyArray())
+            } finally {
+                reader.cancel()
+                prefill.value = null
+            }
+            when (sent) {
                 LlamaCppNative.SEND_OK -> Unit
                 LlamaCppNative.SEND_CONTEXT_FULL -> error("Prompt is larger than the $contextSize-token context window.")
                 LlamaCppNative.SEND_TEMPLATE_FAILED -> error("This model's chat template could not be applied.")

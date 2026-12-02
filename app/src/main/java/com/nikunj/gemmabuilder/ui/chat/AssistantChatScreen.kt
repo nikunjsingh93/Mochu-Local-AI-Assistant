@@ -464,7 +464,18 @@ private fun MessageList(state: BuilderUiState, onToggleSpeak: (ChatMessage) -> U
                     when {
                         state.modelLoading -> LoadingModelRow(modelDisplayName(state.modelName))
                         partial.isNotBlank() -> RichMarkdown(partial, state.chatFontScale / 1.2f)
-                        state.streamingThinking == null -> ThinkingDots()
+                        state.streamingThinking == null -> {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ThinkingDots()
+                                state.promptProgress?.let { (done, total) ->
+                                    Text(
+                                        "Reading prompt $done/$total · ${done * 100 / total}%",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (state.imageGenerating) ImagePlaceholder()
                 }

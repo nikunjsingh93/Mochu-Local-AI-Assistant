@@ -465,3 +465,10 @@ Nothing is in progress: everything is committed and released up to v2.4.1. The n
 - `ui/HuggingFaceSearch.kt`: card under Import; repos (gated greyed), files with parameter count (from the name), size, fit label, MoE active parameters, Download with GB/percent progress and Cancel. Search results show the exact parameter count from GGUF metadata and an estimated Q4 size.
 - ModelDownloadService/ViewModel accept `hf:` ids; finished file goes to `importedModelFile` (copy fallback because external→internal rename fails across file systems) and is used immediately.
 - Tested on Pixel: search "LFM2 350M" and "unsloth Qwen3", downloaded LFM2.5-350M-Q4_0 (verified, imported, in use); test model deleted and Qwen3.6-35B restored.
+
+## Unreleased after 2.4.5: Bonsai PTQ1_0, prompt progress, Models layout
+- `app/src/main/cpp/patches/ptq1_0.patch` ports Prism's ternary PTQ1_0 type (GGUF id 143, mapped to GGML type 44) into the llama.cpp submodule; CMake applies it at configure time with `git apply` (fails loudly if upstream drifts). arm64 NEON single-row dot only, no GEMM/i8mm path.
+- Tested on the S26: Ternary-Bonsai-2.5-27B-PTQ1_0-mtp loads and answers correctly. Slow: about 1.3 tok/s decode, and prompt reading runs at about the same speed (~290 s to first token for a ~130-token prompt incl. load). A faster kernel (i8mm/dotprod lookup unpack) and a saved system-prompt KV cache are the next speed-ups.
+- New: "Reading prompt n/total · %" next to the thinking dots (llama.cpp models only). Native `nativePrefillProgress`, prompt read in 32-token chunks, `BuilderEngine.prefillProgress`, `UiState.promptProgress`. Cached prefix tokens are excluded from the count. Verified with Qwen3-0.6B Q4_K_M.
+- Models screen: Import button first, toggles collapsed under "Advanced settings".
+- Phone cleanup: test files removed from /sdcard; qwen3-0.6b-q4 stays imported and test chat messages remain in the chat.

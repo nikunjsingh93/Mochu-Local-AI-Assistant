@@ -57,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.setValue
@@ -149,36 +150,48 @@ fun ModelDownloadsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Box(Modifier.padding(12.dp)) { ApiServerSetting() }
-                }
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Box(Modifier.padding(12.dp)) { RemoteModelSetting(state.remoteModel, state.isBusy, onUseRemote, onStopRemote) }
-                }
-                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Box(Modifier.padding(12.dp)) { CombineDevicesSetting() }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Allow mobile data")
-                        Text(
-                            "Off: downloads wait for Wi-Fi.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(checked = state.allowMobileDataDownloads, onCheckedChange = onAllowMobileDataChange)
-                }
-
+                // Import is the first thing on the page; the settings that start the page's toggles live in
+                // Advanced settings, closed until tapped.
                 // Filled like Download; disabled while a file is being copied in.
                 Button(onClick = onImportFile, enabled = state.importingName == null, modifier = Modifier.fillMaxWidth()) {
                     Text("Import a .litertlm or .gguf file")
                 }
                 state.importingName?.let { name -> ImportProgress(name, state.importedBytes, state.importTotalBytes) }
+                var advancedOpen by rememberSaveable { mutableStateOf(false) }
+                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { advancedOpen = !advancedOpen }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Advanced settings", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(if (advancedOpen) "▴" else "▾", style = MaterialTheme.typography.titleMedium)
+                        }
+                        if (advancedOpen) {
+                            Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ApiServerSetting()
+                                RemoteModelSetting(state.remoteModel, state.isBusy, onUseRemote, onStopRemote)
+                                CombineDevicesSetting()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Allow mobile data")
+                                        Text(
+                                            "Off: downloads wait for Wi-Fi.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(checked = state.allowMobileDataDownloads, onCheckedChange = onAllowMobileDataChange)
+                                }
+                            }
+                        }
+                    }
+                }
                 HuggingFaceSearchCard(state, ramGb, onDownload = startDownload, onCancel = onCancel)
                 state.importDoneName?.let { name ->
                     Text(

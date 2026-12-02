@@ -10,9 +10,11 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 #include <string>
@@ -35,6 +37,8 @@
 namespace {
 
 constexpr int BATCH_SIZE = 512;
+// The prompt is read in pieces this big so the app can show how far along it is.
+constexpr int PREFILL_CHUNK = 32;
 
 // Return codes shared with LlamaCppNative.kt.
 constexpr int SEND_OK = 0;
@@ -70,6 +74,10 @@ struct Session {
     std::string lead;                 // text to emit before the first token (a <think> the prompt opened)
     int generated = 0;
     bool generating = false;
+    std::string cache_base;             // model path; saved system-prompt caches sit next to it
+    int kv_type = 0;
+    std::atomic<int> prefill_done{0};   // prompt tokens read so far this turn (not counting cached ones)
+    std::atomic<int> prefill_total{0};  // prompt tokens this turn has to read; 0 when not reading
     long long kv_per_token = 0;       // KV bytes that grow with each token of context
     long long kv_fixed = 0;           // KV bytes that don't (sliding-window and recurrent state)
 };
@@ -144,6 +152,40 @@ std::string render_chat(Session *s) {
         LOGw("Jinja chat template failed (%s); using the built-in template.", e.what());
         inputs.use_jinja = false;
         return common_chat_templates_apply(s->templates.get(), inputs).prompt.str();
+    }
+}
+
+// How many leading tokens of [tokens] belong to the system message alone (0 if it can't be told).
+size_t system_prefix_tokens(Session *s, const std::vector<llama_token> &tokens) {
+    try {
+        common_chat_templates_inputs inputs;
+        inputs.messages = {s->messages.front()};
+        inputs.add_generation_prompt = false;
+        inputs.enable_thinking = s->thinking;
+        inputs.use_jinja = true;
+        const std::string text = common_chat_templates_apply(s->templates.get(), inputs).prompt.str();
+        const std::vector<llama_token> sys = common_tokenize(s->ctx, text, true, true);
+        size_t n = 0;
+        while (n < sys.size() && n < tokens.size() && sys[n] == tokens[n]) n++;
+        return n;
+    } catch (const std::exception &) {
+        return 0;
+    }
+}
+
+// Keeps the newest few saved system-prompt caches of this model; each is a few MB to tens of MB.
+void prune_prompt_caches(const std::string &base) {
+    try {
+        namespace fs = std::filesystem;
+        const fs::path p(base);
+        const std::string prefix = p.filename().string() + ".syscache.";
+        std::vector<std::pair<fs::file_time_type, fs::path>> files;
+        for (const auto &entry : fs::directory_iterator(p.parent_path())) {
+            if (entry.path().filename().string().rfind(prefix, 0) == 0) files.emplace_back(entry.last_write_time(), entry.path());
+        }
+        std::sort(files.begin(), files.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+        for (size_t i = 6; i < files.size(); i++) fs::remove(files[i].second);
+    } catch (const std::exception &) {
     }
 }
 
@@ -511,6 +553,7 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
                                   " layers here, " + std::to_string(plan.total_layers - plan.local_layers) + " on other devices";
         }
     }
+    const std::string model_path = path;
     llama_model *model = llama_model_load_from_file(path, model_params);
     env->ReleaseStringUTFChars(jmodel_path, path);
     if (!model) {
@@ -545,6 +588,9 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
     auto *s = new Session();
     s->model = model;
     s->ctx = ctx;
+    // With other devices holding layers, a saved cache here would not cover their part.
+    if (!has_cluster) s->cache_base = model_path;
+    s->kv_type = kv_type;
     const unsigned ctx_cells = llama_n_ctx(ctx);
     for (const auto &[mib, cells] : g_kv_lines) {
         const auto bytes = static_cast<long long>(mib * 1024.0 * 1024.0);
@@ -684,8 +730,49 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
     }
     s->cached.resize(n_keep);
 
-    for (size_t i = n_keep; i < tokens.size(); i += BATCH_SIZE) {
-        const size_t end = std::min(tokens.size(), i + BATCH_SIZE);
+    // A fresh chat starts with the same system prompt every time. Its cache is kept on disk, so the
+    // prompt is read once rather than at the start of every chat (slow on big models).
+    size_t sys_len = 0;
+    std::string sys_file;
+    if (n_keep == 0 && !s->cache_base.empty() && !s->messages.empty() && s->messages.front().role == "system") {
+        sys_len = system_prefix_tokens(s, tokens);
+        if (sys_len >= 24 && sys_len < tokens.size()) {
+            uint64_t h = 1469598103934665603ULL;
+            auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ULL; };
+            mix(static_cast<uint64_t>(n_ctx));
+            mix(static_cast<uint64_t>(s->kv_type));
+            std::error_code ec;
+            mix(static_cast<uint64_t>(std::filesystem::file_size(s->cache_base, ec)));
+            for (size_t k = 0; k < sys_len; k++) mix(static_cast<uint64_t>(tokens[k]));
+            char hex[20];
+            snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
+            sys_file = s->cache_base + ".syscache." + hex;
+            if (std::filesystem::exists(sys_file, ec)) {
+                std::vector<llama_token> saved(sys_len);
+                size_t n_saved = 0;
+                const size_t got = llama_state_seq_load_file(s->ctx, sys_file.c_str(), 0, saved.data(), saved.size(), &n_saved);
+                if (got > 0 && n_saved == sys_len && std::equal(saved.begin(), saved.end(), tokens.begin())) {
+                    s->cached.assign(tokens.begin(), tokens.begin() + static_cast<long>(sys_len));
+                    n_keep = sys_len;
+                    LOGi("Loaded the saved system prompt cache (%zu tokens).", sys_len);
+                    sys_file.clear();  // already saved
+                } else {
+                    LOGw("Saved system prompt cache could not be used; reading it again.");
+                    llama_memory_clear(mem, false);
+                    s->cached.clear();
+                    std::filesystem::remove(sys_file, ec);
+                }
+            }
+        } else {
+            sys_len = 0;
+        }
+    }
+
+    s->prefill_done = 0;
+    s->prefill_total = static_cast<int>(tokens.size() - n_keep);
+    for (size_t i = n_keep; i < tokens.size(); i += PREFILL_CHUNK) {
+        size_t end = std::min(tokens.size(), i + PREFILL_CHUNK);
+        if (!sys_file.empty() && i < sys_len) end = std::min(end, sys_len);  // stop where the system prompt ends, to save it
         s->batch.clear();
         for (size_t j = i; j < end; j++) {
             s->batch.add(tokens[j], static_cast<llama_pos>(j), 0, j == tokens.size() - 1);
@@ -695,13 +782,32 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
             llama_memory_clear(mem, false);
             s->cached.clear();
             s->messages.pop_back();
+            s->prefill_total = 0;
             return SEND_DECODE_FAILED;
         }
         s->cached.insert(s->cached.end(), tokens.begin() + static_cast<long>(i), tokens.begin() + static_cast<long>(end));
+        s->prefill_done = static_cast<int>(end - n_keep);
+        if (!sys_file.empty() && end == sys_len) {
+            if (llama_state_seq_save_file(s->ctx, sys_file.c_str(), 0, tokens.data(), sys_len) > 0) {
+                LOGi("Saved the system prompt cache (%zu tokens).", sys_len);
+                prune_prompt_caches(s->cache_base);
+            }
+        }
     }
+    s->prefill_total = 0;
 
     start_reply(s, max_output, prompt);
     return SEND_OK;
+}
+
+// {tokens read, tokens to read} for the prompt being processed; {0, 0} when none is.
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_nikunj_gemmabuilder_LlamaCppNative_nativePrefillProgress(JNIEnv *env, jobject, jlong handle) {
+    Session *s = session(handle);
+    const jint values[2] = {s->prefill_done.load(), s->prefill_total.load()};
+    jintArray out = env->NewIntArray(2);
+    env->SetIntArrayRegion(out, 0, 2, values);
+    return out;
 }
 
 // Returns the next chunk of UTF-8 text (possibly empty), or null when the reply is finished.

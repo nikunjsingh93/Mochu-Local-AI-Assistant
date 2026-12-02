@@ -150,6 +150,8 @@ data class BuilderUiState(
     val streamingThinkingSeconds: Int = 0,
     /** True while a model is being loaded into memory. */
     val modelLoading: Boolean = false,
+    /** While the model reads the prompt: (tokens read, tokens to read). */
+    val promptProgress: Pair<Int, Int>? = null,
     /** Context window chosen per downloaded model (file name → tokens), for the Models page sliders. */
     val modelContextTokens: Map<String, Int> = emptyMap(),
     /** Names the user gave Code projects (project key → name). */
@@ -215,6 +217,8 @@ data class WriteFileAction(val path: String, val content: String)
 /** Tokens produced while decoding a reply (excluding prompt processing) and the time it took. */
 data class GenerationStats(val outputTokens: Int, val decodeSeconds: Double)
 
+private val NoPrefillProgress = kotlinx.coroutines.flow.MutableStateFlow<Pair<Int, Int>?>(null)
+
 interface BuilderEngine {
     /**
      * Streams a reply to [message], continuing the open session for [sessionKey] if there is one.
@@ -236,6 +240,8 @@ interface BuilderEngine {
     fun remainingTokens(sessionKey: String): Int? = null
     /** Drops the open session so the next [generate] starts a fresh conversation. */
     fun resetSession() {}
+    /** While the prompt is being read: (tokens read, tokens to read); null otherwise or if unknown. */
+    val prefillProgress: kotlinx.coroutines.flow.StateFlow<Pair<Int, Int>?> get() = NoPrefillProgress
     /** Speed of the last completed [generate] call, cleared once read; null if unknown. */
     fun takeGenerationStats(): GenerationStats? = null
     fun close() {}

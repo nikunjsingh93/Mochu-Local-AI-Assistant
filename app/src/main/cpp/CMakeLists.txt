@@ -19,6 +19,22 @@ set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
 set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
 
 set(LLAMA_SRC ${CMAKE_CURRENT_LIST_DIR}/llama.cpp)
+# Bonsai (Prism ternary) GGUF files use a tensor type, PTQ1_0 (id 143), that upstream llama.cpp does not have.
+# patches/ptq1_0.patch adds it (type, decoder and an ARM NEON dot product) to the submodule's working tree.
+# It is applied here, once, and skipped when already applied; the submodule commit itself stays upstream's.
+find_package(Git REQUIRED)
+set(PTQ_PATCH ${CMAKE_CURRENT_LIST_DIR}/patches/ptq1_0.patch)
+execute_process(COMMAND ${GIT_EXECUTABLE} -C ${LLAMA_SRC} apply --check --reverse --ignore-whitespace ${PTQ_PATCH}
+                RESULT_VARIABLE PTQ_APPLIED OUTPUT_QUIET ERROR_QUIET)
+if (NOT PTQ_APPLIED EQUAL 0)
+    execute_process(COMMAND ${GIT_EXECUTABLE} -C ${LLAMA_SRC} apply --ignore-whitespace ${PTQ_PATCH}
+                    RESULT_VARIABLE PTQ_RESULT ERROR_VARIABLE PTQ_ERROR)
+    if (NOT PTQ_RESULT EQUAL 0)
+        message(FATAL_ERROR "patches/ptq1_0.patch no longer applies to llama.cpp; update it for the new version (${PTQ_ERROR})")
+    endif()
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PTQ_PATCH})
+
 add_subdirectory(${LLAMA_SRC} build-llama)
 
 # Combine devices: llama.cpp's RPC client aborts the whole app when a device drops out. Build it
