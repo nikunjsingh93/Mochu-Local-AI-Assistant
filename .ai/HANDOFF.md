@@ -1,5 +1,16 @@
 # Development Handoff
 
+## 2026-12-02: v2.4.6 Ternary Bonsai, prompt progress, saved system-prompt cache
+
+- **Ternary Bonsai 2.5 27B (PTQ1_0) runs.** `app/src/main/cpp/patches/ptq1_0.patch` ports Prism's private PTQ1_0 type (GGUF id 143, mapped to GGML type 44, 128-wide blocks, base-3 trits) into the llama.cpp submodule. `CMakeLists.txt` applies it with `git apply --ignore-whitespace` at configure time and fails loudly if upstream drifts. arm64 NEON dot only (no i8mm 2-row path), so no `ggml_vec_dot_ptq1_0_q8_0` fallback alias for other arches. Tested on the S26 with `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`: it answers correctly, but slowly: about 1.3 tok/s, first token about 290 s for a ~130-token prompt including load. Prompt reading costs about as much per token as generation (the decode of the trits is compute-bound), so Bonsai 27B is not practical. The catalog already has the older Bonsai 8B and 27B 1-bit models (not tried this session).
+- **Reading-prompt counter:** "Reading prompt n/total · %" next to the thinking dots, GGUF models only. Native `nativePrefillProgress`, prompt read in 32-token chunks, `BuilderEngine.prefillProgress`, `BuilderUiState.promptProgress`. Cached tokens are left out of the count.
+- **Saved system-prompt cache** (`llama_bridge.cpp`): on a fresh chat the system prompt's KV/recurrent state is saved next to the model as `<model>.syscache.<hash>` and loaded by later chats (hash = context size, KV type, model file size, prompt tokens; newest 6 kept; off with Combine devices). Verified on LFM2.5 1.2B: save then load (TTFT 0.08 s) and a Code project (893 tokens). Not verified on Bonsai or Qwen. A bug where the prefill loop skipped tokens after the save point was fixed before release.
+- Models over 3 GB now use every fast core (`fastCoreCount()`), not 4 threads.
+- Models screen: Import button first, toggles collapsed under "Advanced settings". Model names end with "· GGUF" or "· LiteRT" (`modelFormatLabel` in `ModelCatalog.kt`).
+- Gradle `testReleaseUnitTest assembleRelease --offline` passed; `apksigner verify` shows the `ad1dbbc3` certificate. Installed on the S26 over wireless adb.
+- Test items: my test chats ("Say hi in one word", "Hello") may remain in Chat history; the Code test project was deleted; test files were removed from `/sdcard`. A 6.2 GB `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf.part` is left in `/sdcard/Android/data/com.nikunj.mochu/files/models/` (not mine to delete).
+- Next: Ornith 1.5 35B-A3B (smallest quant found is mradermacher `i1-Q2_K`, 13.25 GB, larger than the phone's 11 GB RAM; mmap streaming untested). A faster PTQ1_0 path would need a 2-bit repack or a multi-column GEMM, expected gain about 2x.
+
 ## 2026-12-01: v2.4.5 llama.cpp b12917 and Inkling 2 Mini
 
 - Moved llama.cpp from b12134 to **b12917** (adds Inkling 2). RPC protocol is now 10, so `CLUSTER_PROTOCOL` is 10: every device in a Combine group needs 2.4.5. Upstream moved connect failures to `return false`, so the two RPC patches in `CMakeLists.txt` were rewritten to still flag the loss and start the dispatcher.
@@ -465,10 +476,3 @@ Nothing is in progress: everything is committed and released up to v2.4.1. The n
 - `ui/HuggingFaceSearch.kt`: card under Import; repos (gated greyed), files with parameter count (from the name), size, fit label, MoE active parameters, Download with GB/percent progress and Cancel. Search results show the exact parameter count from GGUF metadata and an estimated Q4 size.
 - ModelDownloadService/ViewModel accept `hf:` ids; finished file goes to `importedModelFile` (copy fallback because external→internal rename fails across file systems) and is used immediately.
 - Tested on Pixel: search "LFM2 350M" and "unsloth Qwen3", downloaded LFM2.5-350M-Q4_0 (verified, imported, in use); test model deleted and Qwen3.6-35B restored.
-
-## Unreleased after 2.4.5: Bonsai PTQ1_0, prompt progress, Models layout
-- `app/src/main/cpp/patches/ptq1_0.patch` ports Prism's ternary PTQ1_0 type (GGUF id 143, mapped to GGML type 44) into the llama.cpp submodule; CMake applies it at configure time with `git apply` (fails loudly if upstream drifts). arm64 NEON single-row dot only, no GEMM/i8mm path.
-- Tested on the S26: Ternary-Bonsai-2.5-27B-PTQ1_0-mtp loads and answers correctly. Slow: about 1.3 tok/s decode, and prompt reading runs at about the same speed (~290 s to first token for a ~130-token prompt incl. load). A faster kernel (i8mm/dotprod lookup unpack) and a saved system-prompt KV cache are the next speed-ups.
-- New: "Reading prompt n/total · %" next to the thinking dots (llama.cpp models only). Native `nativePrefillProgress`, prompt read in 32-token chunks, `BuilderEngine.prefillProgress`, `UiState.promptProgress`. Cached prefix tokens are excluded from the count. Verified with Qwen3-0.6B Q4_K_M.
-- Models screen: Import button first, toggles collapsed under "Advanced settings".
-- Phone cleanup: test files removed from /sdcard; qwen3-0.6b-q4 stays imported and test chat messages remain in the chat.
