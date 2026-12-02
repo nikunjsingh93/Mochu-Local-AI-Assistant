@@ -43,25 +43,37 @@ private fun withoutPartialCloseTag(text: String): String {
 
 /**
  * Rewrites a model's own reasoning markers to <think>...</think> as text streams in. Gemma 4 GGUF
- * writes "<|channel>thought ... <channel|>"; Qwen-style models already use <think> and pass through.
+ * writes "<|channel>thought ... <channel|>"; Inkling 2 writes its thinking as a message of its own,
+ * "<|message_model|><|content_thinking|> ... <|end_message|>", then the answer as a "<|content_text|>"
+ * message. Qwen-style models already use <think> and pass through.
  * A marker split across chunks is held back until it is complete.
  */
 class ThinkTagTranslator {
-    private val replacements = listOf("<|channel>thought" to "<think>", "<channel|>" to "</think>")
+    // Longest markers first: a shorter marker must not fire inside a longer one.
+    private val replacements = listOf(
+        "<|channel>thought" to "<think>",
+        "<channel|>" to "</think>",
+        "<|message_model|><|content_thinking|>" to "<think>",
+        "<|end_message|><|message_model|><|content_text|>" to "</think>",
+        "<|message_model|><|content_text|>" to "",
+        "<|end_message|>" to "",
+    )
     private val pending = StringBuilder()
 
     fun feed(chunk: String): String {
         pending.append(chunk)
-        var text = pending.toString()
-        replacements.forEach { (from, to) -> text = text.replace(from, to) }
-        // Keep a tail that could be the start of a marker.
+        val raw = pending.toString()
+        // Keep a tail that could be the start of a marker (a whole short marker can still start a longer one).
         val hold = replacements.maxOf { (from, _) ->
-            (minOf(from.length - 1, text.length) downTo 1).firstOrNull { text.endsWith(from.take(it)) } ?: 0
+            (minOf(from.length - 1, raw.length) downTo 1).firstOrNull { raw.endsWith(from.take(it)) } ?: 0
         }
         pending.setLength(0)
-        pending.append(text.takeLast(hold))
-        return text.dropLast(hold)
+        pending.append(raw.takeLast(hold))
+        return translate(raw.dropLast(hold))
     }
 
-    fun flush(): String = pending.toString().also { pending.setLength(0) }
+    fun flush(): String = translate(pending.toString()).also { pending.setLength(0) }
+
+    private fun translate(text: String): String =
+        replacements.fold(text) { acc, (from, to) -> acc.replace(from, to) }
 }

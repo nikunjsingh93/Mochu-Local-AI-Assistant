@@ -39,10 +39,12 @@ if (TARGET ggml-rpc)
     endfunction()
     rpc_patch("#define RPC_STATUS_ASSERT(x) if (!(x)) GGML_ABORT(\"Remote RPC server crashed or returned malformed response\")"
               "static std::atomic<bool> g_rpc_lost{false};\nstatic void rpc_connection_lost() { if (!g_rpc_lost.exchange(true)) GGML_LOG_ERROR(\"RPC connection lost\\n\"); }\n#define RPC_STATUS_ASSERT(x) if (!(x)) rpc_connection_lost()")
-    rpc_patch("GGML_ABORT(\"Failed to connect to %s\\n\", endpoint.c_str());"
-              "rpc_connection_lost(); running = true; thread = std::thread(rpc_dispatcher_trampoline, this); return;")
-    rpc_patch("GGML_ABORT(\"RPC handshake failed for %s\\n\", endpoint.c_str());"
-              "rpc_connection_lost(); sock = nullptr; running = true; thread = std::thread(rpc_dispatcher_trampoline, this); return;")
+    # Upstream now returns false on these (the caller then gets no backend); keep the old Mochu
+    # behavior: flag the loss and still start the dispatcher, so requests finish at once.
+    rpc_patch("return false;\n    }\n    if (!negotiate_hello"
+              "rpc_connection_lost(); sock = nullptr; running = true; thread = std::thread(rpc_dispatcher_trampoline, this); return true;\n    }\n    if (!negotiate_hello")
+    rpc_patch("return false;\n    }\n    LOG_DBG(\"[%s] connected to"
+              "rpc_connection_lost(); sock = nullptr; running = true; thread = std::thread(rpc_dispatcher_trampoline, this); return true;\n    }\n    LOG_DBG(\"[%s] connected to")
     # After a loss, requests finish at once (outputs left zeroed) instead of touching a dead socket.
     rpc_patch("if (msg_ptr->cmd != RPC_CMD_NONE) {"
               "if (msg_ptr->cmd != RPC_CMD_NONE && sock && !g_rpc_lost) {")
@@ -74,3 +76,33 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
         android
         log
         dl)
+
+# Inkling 2 uses a few small F32 tensors in ways other than a matmul weight (padded, or the second operand
+# of a matmul), but upstream registers them as MUL_MAT weights. On ARM the KleidiAI repack buffer then takes
+# them and cannot run those ops, so loading aborts in the scheduler. Register them as SCALE (a plain
+# elementwise op) so only buffers that can run ordinary ops are considered. Built from a copy, like the RPC fix.
+if (TARGET llama)
+    file(READ ${LLAMA_SRC}/src/llama-arch.cpp ARCH_SRC)
+    set(ARCH_NEW "${ARCH_SRC}")
+    foreach (ARCH_FROM
+            "{LLM_TENSOR_ATTN_REL_BIAS,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}}"
+            "{LLM_TENSOR_ATTN_RES_QUERY,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}}"
+            "{LLM_TENSOR_FFN_RES_QUERY,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}}"
+            "{LLM_TENSOR_LOOP_MSG_QUERY,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}}"
+            "{LLM_TENSOR_OUTPUT_RES_QUERY,           {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}}")
+        string(REPLACE "GGML_OP_MUL_MAT}}" "GGML_OP_SCALE}}" ARCH_TO "${ARCH_FROM}")
+        string(REPLACE "${ARCH_FROM}" "${ARCH_TO}" ARCH_NEW "${ARCH_NEW}")
+    endforeach()
+    if (ARCH_NEW STREQUAL ARCH_SRC)
+        message(WARNING "llama-arch.cpp changed upstream; the Mochu Inkling 2 tensor patch no longer applies (check that Inkling 2 still loads)")
+    else()
+        set(ARCH_PATCHED ${CMAKE_CURRENT_BINARY_DIR}/llama-arch-mochu.cpp)
+        file(WRITE ${ARCH_PATCHED}.tmp "${ARCH_NEW}")
+        configure_file(${ARCH_PATCHED}.tmp ${ARCH_PATCHED} COPYONLY)
+        get_property(LLAMA_SOURCES TARGET llama PROPERTY SOURCES)
+        list(FILTER LLAMA_SOURCES EXCLUDE REGEX "(^|/)llama-arch\.cpp$")
+        list(TRANSFORM LLAMA_SOURCES PREPEND ${LLAMA_SRC}/src/ REGEX "^[^/]+\.(c|cpp)$")
+        set_property(TARGET llama PROPERTY SOURCES ${ARCH_PATCHED} ${LLAMA_SOURCES})
+        target_include_directories(llama PRIVATE ${LLAMA_SRC}/src)
+    endif()
+endif()

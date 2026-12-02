@@ -39,4 +39,16 @@ class ThinkingTest {
         assertEquals("<think>\nPlan it.</think>Hello <b>!", out)
         assertEquals(ThinkingSplit("Plan it.", "Hello <b>!", stillThinking = false), splitThinking(out))
     }
+
+    @Test
+    fun translatesInklingMessagesAcrossChunks() {
+        val t = ThinkTagTranslator()
+        val chunks = listOf("<|message_mo", "del|><|content_thinking|>Plan it.<|end_mess", "age|><|message_model|>", "<|content_text|>Hello!<|end_message|>")
+        val out = chunks.joinToString("") { t.feed(it) } + t.flush()
+        assertEquals("<think>Plan it.</think>Hello!", out)
+        assertEquals(ThinkingSplit("Plan it.", "Hello!", stillThinking = false), splitThinking(out))
+        // An answer without thinking only loses the markers.
+        val plain = ThinkTagTranslator()
+        assertEquals("Hi", plain.feed("<|message_model|><|content_text|>Hi<|end_message|>") + plain.flush())
+    }
 }

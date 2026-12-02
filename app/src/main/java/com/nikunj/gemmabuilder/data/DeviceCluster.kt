@@ -50,7 +50,7 @@ private const val HELLO = "MOCHU1"
  * it changes when a llama.cpp update changes the protocol. Mochu 2.3.0 and older (protocol 7)
  * don't send it, which reads as 0.
  */
-const val CLUSTER_PROTOCOL = 8
+const val CLUSTER_PROTOCOL = 10
 
 /** What a worker reports: free and total memory (MB), memory speed (GB/s, 0 when unknown) and its [CLUSTER_PROTOCOL]. */
 data class WorkerInfo(val freeMb: Long, val totalMb: Long, val bandwidth: Double, val protocol: Int = 0)

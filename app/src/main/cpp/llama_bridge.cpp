@@ -468,6 +468,8 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeServe(JNIEnv *env, jobject, js
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeInitBackends(JNIEnv *env, jobject, jstring jnative_lib_dir) {
     llama_log_set(android_log_callback, nullptr);
+    // ggml's default abort text goes to stderr, which Android drops; keep it in logcat.
+    ggml_set_abort_callback([](const char *message) { __android_log_print(ANDROID_LOG_FATAL, "ondevice-llama", "ggml abort: %s", message); });
     const char *dir = env->GetStringUTFChars(jnative_lib_dir, nullptr);
     const std::string variant = load_best_cpu_backend(dir);
     env->ReleaseStringUTFChars(jnative_lib_dir, dir);

@@ -1,5 +1,15 @@
 # Development Handoff
 
+## 2026-12-01: v2.4.5 llama.cpp b12917 and Inkling 2 Mini
+
+- Moved llama.cpp from b12134 to **b12917** (adds Inkling 2). RPC protocol is now 10, so `CLUSTER_PROTOCOL` is 10: every device in a Combine group needs 2.4.5. Upstream moved connect failures to `return false`, so the two RPC patches in `CMakeLists.txt` were rewritten to still flag the loss and start the dispatcher.
+- Inkling-2-Mini-Ora-2.4bpw (26B, IQ1_S, 7.2 GB) crashed on load on the S26 (KleidiAI repack buffer vs. small F32 tensors; details in PROJECT.md). Fixed with a build-time patch of `llama-arch.cpp` in `CMakeLists.txt`. Added a ggml abort logger in `llama_bridge.cpp` (logcat tag `ondevice-llama`).
+- `ThinkTagTranslator` (`Thinking.kt`) now maps Inkling's message markers to `<think>`, so thinking collapses and the answer is clean. Test added in `ThinkingTest.kt`.
+- Verified on the S26 (wireless adb, driven through the UI): the model loads and answers "Hello there" with a collapsed "Thought for 54s" block, about 1.7 tok/s, TTFT about 70 s. Gradle 8.14.8 `testReleaseUnitTest assembleRelease --offline` passed. Not tested: Combine devices on the new protocol, other models after the update (only Inkling was loaded), Ternary Bonsai 27B.
+- Build setup: `local.properties` (gitignored) needs `sdk.dir=C:/Users/Nikunj/Android/Sdk`; `ANDROID_HOME` on this PC points to a different SDK without the NDK.
+- Test items left on the S26: four test messages ("Hello", "Hello", "Say", "Hello there") in the owner's open Inkling chat. Delete them.
+- Next: try Combine devices after updating both devices; speed of Inkling is low (1.7 tok/s), try smaller quants.
+
 ## 2026-11-24: v2.4.4 browser actions and structured page data
 
 - For GitHub issue #5, Browser page options now offer **Act on this page**. An on-device model can suggest a same-origin HTTPS link, a native disclosure section or an eligible search field. The user approves the action and supplies any text. The browser leaves submission manual. Supported WebViews offer **Preload link** during review and per-site storage clearing. Manual sign-in uses the existing WebView session.
