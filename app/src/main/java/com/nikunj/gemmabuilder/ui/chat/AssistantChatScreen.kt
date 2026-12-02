@@ -120,9 +120,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** Name shown for the selected model, e.g. "Gemma 4 E2B" for gemma-4-E2B-it.litertlm. */
-fun modelDisplayName(fileName: String): String =
-    MODEL_CATALOG.firstOrNull { it.fileName == fileName }?.name ?: fileName.takeUnless { it.contains('.') && it.substringAfterLast('.') in setOf("gguf", "litertlm", "task") }
+fun modelDisplayName(fileName: String): String {
+    val base = MODEL_CATALOG.firstOrNull { it.fileName == fileName }?.name ?: fileName.takeUnless { it.contains('.') && it.substringAfterLast('.') in setOf("gguf", "litertlm", "task") }
         ?: fileName.substringBeforeLast('.').ifBlank { "No model" }
+    // A model file also says which kind it is; remote model names have no file extension.
+    val isFile = fileName.substringAfterLast('.', "") in setOf("gguf", "litertlm", "task")
+    return if (isFile) "$base · ${modelFormatLabel(fileName)}" else base
+}
 
 /** The Chat space: a general assistant conversation. */
 @OptIn(ExperimentalMaterial3Api::class)

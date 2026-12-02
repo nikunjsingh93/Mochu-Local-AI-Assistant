@@ -770,9 +770,10 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
 
     s->prefill_done = 0;
     s->prefill_total = static_cast<int>(tokens.size() - n_keep);
-    for (size_t i = n_keep; i < tokens.size(); i += PREFILL_CHUNK) {
+    for (size_t i = n_keep, next = 0; i < tokens.size(); i = next) {
         size_t end = std::min(tokens.size(), i + PREFILL_CHUNK);
         if (!sys_file.empty() && i < sys_len) end = std::min(end, sys_len);  // stop where the system prompt ends, to save it
+        next = end;  // the next piece starts where this one ended
         s->batch.clear();
         for (size_t j = i; j < end; j++) {
             s->batch.add(tokens[j], static_cast<llama_pos>(j), 0, j == tokens.size() - 1);

@@ -44,6 +44,9 @@ data class CatalogModel(
     val isImage: Boolean get() = engine == "Image"
 }
 
+/** Which kind of model file this is: "GGUF" (llama.cpp, CPU) or "LiteRT" (GPU). */
+fun modelFormatLabel(fileName: String): String = if (isGgufModel(fileName)) "GGUF" else "LiteRT"
+
 val MODEL_CATALOG = listOf(
     CatalogModel(
         id = "gemma-4-e2b-litert",

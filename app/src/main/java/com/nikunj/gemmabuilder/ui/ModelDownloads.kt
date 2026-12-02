@@ -427,7 +427,11 @@ private fun ModelCard(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(model.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    if (model.isImage) model.name else "${model.name} · ${modelFormatLabel(model.fileName)}",
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
                 Text(
                     formatBytes(model.sizeBytes),
                     style = MaterialTheme.typography.labelMedium,
@@ -852,7 +856,7 @@ private fun ImportedModelCard(
                     Text("In use", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
                 }
             }
-            Text(name.substringBeforeLast('.'), fontWeight = FontWeight.Bold)
+            Text("${name.substringBeforeLast('.')} · ${modelFormatLabel(name)}", fontWeight = FontWeight.Bold)
             Text(
                 "Imported ${if (isGgufModel(name)) "GGUF · runs on CPU" else "LiteRT · runs on GPU"}",
                 style = MaterialTheme.typography.labelSmall,
