@@ -116,6 +116,8 @@ Paths are under `app/src/main/java/com/nikunj/gemmabuilder/`.
 
 ## Runbook: "build and install the NPU version on <phone>"
 
+**Owner's standing rule (2026-12-03): the S26 always gets the NPU build.** Never install the public release APK on it; after a release, build again with `hexagon-libs/` present and install that.
+
 When the owner says this, do steps 1-6 without asking for each one. It does **not** cover running models on the NPU, changing the app's settings, uninstalling, or publishing a release. Commands are for Git Bash in the repository root.
 
 1. **Pick the phone** with `adb devices -l`, match the name the owner gave by `model:` and use `adb -s <serial>` on every command. Never take "the first device": the S26 (`model:SM_S948U1`) and Pixel are often both connected, and one phone can be listed twice (IP and mDNS; either entry works). If it isn't listed or the name fits two phones, ask.

@@ -2,7 +2,14 @@
 
 **Hexagon:** how to rebuild its libraries, and why they aren't in git, is in `.ai/PROJECT.md` under "Hexagon NPU libraries (optional)". The code is committed as `617883d` (the "NOT committed" heading below is older).
 
-## 2026-12-03: follow-up re-reading, thinking jitter, themes (NOT committed; installed on the S26)
+## 2026-12-03 (release): v2.4.9 published; NPU build of 2.4.9 on the S26
+
+- Committed as `fbedd4d` and released: https://github.com/nikunjsingh93/Mochu-Local-AI-Assistant/releases/tag/v2.4.9 (without Hexagon; APK 215,596,736 bytes, versionCode 45, SHA-256 `013fc36d...`, certificate `ad1dbbc3`, 120 tests passed).
+- S26: rebuilt with `hexagon-libs/` (stamp matched, APK 137,313,124 bytes) and `install -r`; the installed library folder has Hexagon, five `htp` files and Vulkan. Not opened and no model run on the NPU after this install.
+- Owner's rule: the S26 always gets the NPU build.
+- The Pixel still has the 2.4.7 Vulkan test build.
+
+## 2026-12-03: follow-up re-reading, thinking jitter, themes (committed in 2.4.9)
 
 - **Re-reading:** owner saw it on Qwen3.5 4B. Cause: hybrid caches can't be partly removed, so `nativeSendUser` cleared everything. Fix: cache checkpoints (PROJECT.md "Follow-up turns and cache checkpoints"). LiteRT code unchanged.
   - S26, Qwen3.5 4B, CPU: turn 1 read 353/353 (TTFT 4.87 s); turn 2 reused 348/409, read 61 (0.97 s); turn 3 reused 404/462, read 58 (1.06 s). Each checkpoint 52.7 MB, at most 3. Gemma GGUF and LFM were not run.
@@ -10,7 +17,7 @@
 - **Themes:** theme mode adds `black` ("AMOLED black"); `ColorTheme` (7 colors) saved as pref `colorTheme`; picking one turns wallpaper colors off. `ThemeTest` added. On the S26, AMOLED + Forest survived a force-stop; then restored to System + Indigo. Light mode and the other colors were not looked at on the phone.
 - **MTP switch:** only the LiteRT engine uses it; added a caption saying so.
 - Ran: `tools\gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline` with `hexagon-libs/` present: exit 0, 120 tests, 0 failures; APK 137,313,128 bytes, `install -r` on the S26. The owner asked to keep the test chat (moon/Mars/Venus/Jupiter).
-- Next: commit when the owner asks (never the dirty `llama.cpp` submodule).
+- Never commit the dirty `llama.cpp` submodule.
 
 ## 2026-12-02 (after 2.4.8): NPU build of 2.4.8 installed on the S26 (note not committed)
 
