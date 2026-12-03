@@ -4,6 +4,7 @@
 
 ## 2026-12-03 (release): 2.5.0
 
+- **Published:** commit `84f4de3`, https://github.com/nikunjsingh93/Mochu-Local-AI-Assistant/releases/tag/v2.5.0 (without Hexagon; APK 215,645,592 bytes, versionCode 46, SHA-256 `430e9530...`, certificate `ad1dbbc3`). This exact APK was not installed. Afterwards the NPU build of 2.5.0 (137,349,936 bytes, library stamp matched) was `install -r`ed on the S26; no model was run on the NPU.
 - **In it:** MTP for GGUF, the system-prompt cache fix, Unfinished downloads (entries below, then not committed), plus:
   - **Message box:** one line until tapped, then text on top and buttons underneath; back to one line on a tap or scroll in the chat, or when the keyboard closes (`Composer`, `leaveTextBoxOnTouch`; Chat and Studio share it).
   - **Hugging Face:** files from `…-MTP-GGUF` repositories are saved with `-MTP` added to the name (`hfLocalName`); separate `mtp-*` drafter files are no longer listed (`HfMtpNameTest`).
