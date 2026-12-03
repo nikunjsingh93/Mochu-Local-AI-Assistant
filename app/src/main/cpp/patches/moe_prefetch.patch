@@ -1,0 +1,166 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 88cc05630..abcd72a7f 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -391,6 +391,16 @@ llama_context::llama_context(
+         }
+     }
+ 
++    {
++        // Mochu: a MoE model bigger than RAM reads the chosen experts from storage; this asks for them all at once
++        const char * LLAMA_MOE_PREFETCH = getenv("LLAMA_MOE_PREFETCH");
++        cparams.moe_prefetch = LLAMA_MOE_PREFETCH ? atoi(LLAMA_MOE_PREFETCH) : 0;
++
++        if (cparams.moe_prefetch > 0 && hparams.n_expert > 0) {
++            LLAMA_LOG_WARN("%s: MoE expert prefetch %d\n", __func__, cparams.moe_prefetch);
++        }
++    }
++
+     // ref: https://github.com/ggml-org/llama.cpp/pull/17046#discussion_r2503085732
+     cparams.n_ctx = GGML_PAD(cparams.n_ctx, 256);
+ 
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index d1e7e1284..237b41107 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -55,6 +55,7 @@ struct llama_cparams {
+     bool pipeline_parallel;
+     bool training;           // set by llama_opt_init()
+     bool moe_random_routing; // benchmark only: random expert ids in the MoE GEMMs
++    int  moe_prefetch;       // Mochu: once the router has chosen, ask the kernel to load those experts' pages at once: 1 = decoding, 2 = every batch, 0 = off
+ 
+     size_t moe_cache_size;
+     float  moe_cache_cpu_share;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 948a02ce7..240b9232b 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -28,6 +28,11 @@
+ #include <string>
+ #include <unordered_set>
+ 
++#if !defined(_WIN32)
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
++
+ // dedup helpers
+ 
+ static ggml_tensor * build_attn_inp_kq_mask(
+@@ -431,6 +436,58 @@ bool llm_graph_input_moe_ids::can_reuse(const llm_graph_params & params) {
+     return res;
+ }
+ 
++// Mochu: passes the chosen expert ids through unchanged and, on the way, asks the kernel to start loading their weights.
++// A page fault in a memory-mapped model reads one small piece from storage and waits; asking for every chosen expert at
++// once lets the storage work on many reads in parallel while the first expert is already being computed.
++static void llama_moe_prefetch_op(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata) {
++    GGML_UNUSED(nth);
++
++    if (ith != 0) {
++        return;
++    }
++
++    const auto * h = (const llm_graph_input_moe_prefetch *) userdata;
++
++    const int64_t n_used   = a->ne[0];
++    const int64_t n_tokens = a->ne[1];
++
++    int64_t n_expert = 0;
++    for (const ggml_tensor * w : h->experts) {
++        n_expert = std::max(n_expert, w->ne[2]);
++    }
++
++    std::vector<char> seen(n_expert, 0);
++
++    for (int64_t i = 0; i < n_tokens; ++i) {
++        for (int64_t j = 0; j < n_used; ++j) {
++            const int32_t e = *(const int32_t *) ((const char *) a->data + j*a->nb[0] + i*a->nb[1]);
++
++            *(int32_t *) ((char *) dst->data + j*dst->nb[0] + i*dst->nb[1]) = e;
++
++            if (e >= 0 && e < n_expert) {
++                seen[e] = 1;
++            }
++        }
++    }
++
++#if !defined(_WIN32)
++    const size_t page = (size_t) sysconf(_SC_PAGESIZE);
++
++    for (int64_t e = 0; e < n_expert; ++e) {
++        if (!seen[e]) {
++            continue;
++        }
++
++        for (const ggml_tensor * w : h->experts) {
++            const uintptr_t beg   = (uintptr_t) w->data + (uintptr_t) (e*w->nb[2]);
++            const uintptr_t first = beg & ~(uintptr_t) (page - 1);
++
++            madvise((void *) first, (size_t) (beg + w->nb[2] - first), MADV_WILLNEED);
++        }
++    }
++#endif
++}
++
+ void llm_graph_input_mean::set_input(const llama_ubatch * ubatch) {
+     if (cparams.embeddings   &&
+        (cparams.pooling_type == LLAMA_POOLING_TYPE_MEAN ||
+@@ -2483,6 +2540,34 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+     }
+     cb(selected_experts, "ffn_moe_topk", il);
+ 
++    // Mochu: start reading the chosen experts' weights from storage in parallel (host memory-mapped weights only)
++    if (cparams.moe_prefetch > 0 && (n_tokens <= 16 || cparams.moe_prefetch >= 2) && selected_experts_in == nullptr &&
++        !cparams.moe_random_routing && arch != LLM_ARCH_GROVEMOE) {
++        auto h = std::make_unique<llm_graph_input_moe_prefetch>();
++
++        bool all_host = true;
++
++        for (const ggml_tensor * w : { up_exps, gate_exps, down_exps, gate_up_exps }) {
++            if (w == nullptr) {
++                continue;
++            }
++
++            if (w->ne[2] != n_expert || w->buffer == nullptr || !ggml_backend_buffer_is_host(w->buffer)) {
++                all_host = false;
++                break;
++            }
++
++            h->experts.push_back(w);
++        }
++
++        if (all_host && !h->experts.empty()) {
++            selected_experts = ggml_map_custom1(ctx0, selected_experts, llama_moe_prefetch_op, 1, h.get());
++            cb(selected_experts, "ffn_moe_topk_prefetch", il);
++
++            res->add_input(std::move(h));
++        }
++    }
++
+     if (arch == LLM_ARCH_GROVEMOE && n_expert != hparams.n_expert) {
+         // TODO: Use scalar div instead when/if implemented
+         ggml_tensor * f_sel = ggml_cast(ctx0, selected_experts, GGML_TYPE_F32);
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index a9e155012..bc16f4904 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -283,6 +283,18 @@ public:
+     const int64_t n_expert;
+ };
+ 
++// Mochu: the expert weights of one MoE layer, for the prefetch op built in llm_graph_context::build_moe_ffn
++class llm_graph_input_moe_prefetch : public llm_graph_input_i {
++public:
++    virtual ~llm_graph_input_moe_prefetch() = default;
++
++    void set_input(const llama_ubatch * ubatch) override { GGML_UNUSED(ubatch); }
++
++    bool can_reuse(const llm_graph_params & params) override { GGML_UNUSED(params); return true; }
++
++    std::vector<const ggml_tensor *> experts; // gate, up and down (or gate+up and down), each [.., .., n_expert]
++};
++
+ class llm_graph_input_mean : public llm_graph_input_i {
+ public:
+     llm_graph_input_mean(const llama_cparams & cparams) : cparams(cparams) {}

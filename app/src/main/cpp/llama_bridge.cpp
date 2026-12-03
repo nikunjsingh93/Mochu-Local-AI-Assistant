@@ -8,6 +8,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -554,6 +555,19 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
         }
     }
     const std::string model_path = path;
+    {
+        // A model much bigger than the page cache is read from storage as the router picks experts, one blocking page
+        // fault at a time (Ornith 35B-A3B on the S26: 0.7 tok/s). With the prefetch from patches/moe_resident.patch the
+        // chosen experts are requested together (4 tok/s). A model that fits in RAM gains nothing, so it stays off there.
+        std::error_code size_error;
+        const auto file_bytes = std::filesystem::file_size(path, size_error);
+        const double ram_bytes = (double) sysconf(_SC_PHYS_PAGES) * (double) sysconf(_SC_PAGESIZE);
+        if (!size_error && !has_cluster && (double) file_bytes > 0.6 * ram_bytes) {
+            setenv("LLAMA_MOE_PREFETCH", "2", 1);
+        } else {
+            unsetenv("LLAMA_MOE_PREFETCH");
+        }
+    }
     llama_model *model = llama_model_load_from_file(path, model_params);
     env->ReleaseStringUTFChars(jmodel_path, path);
     if (!model) {

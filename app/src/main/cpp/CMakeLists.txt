@@ -35,6 +35,21 @@ if (NOT PTQ_APPLIED EQUAL 0)
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PTQ_PATCH})
 
+# A MoE model bigger than RAM (such as Ornith 35B-A3B on a phone) is read from storage through mmap, one blocking page fault
+# per missing piece. patches/moe_prefetch.patch asks the kernel for all chosen experts at once (env LLAMA_MOE_PREFETCH,
+# set by llama_bridge.cpp for models over 60% of RAM). Applied the same way as the patch above.
+set(MOE_PATCH ${CMAKE_CURRENT_LIST_DIR}/patches/moe_prefetch.patch)
+execute_process(COMMAND ${GIT_EXECUTABLE} -C ${LLAMA_SRC} apply --check --reverse --ignore-whitespace ${MOE_PATCH}
+                RESULT_VARIABLE MOE_APPLIED OUTPUT_QUIET ERROR_QUIET)
+if (NOT MOE_APPLIED EQUAL 0)
+    execute_process(COMMAND ${GIT_EXECUTABLE} -C ${LLAMA_SRC} apply --ignore-whitespace ${MOE_PATCH}
+                    RESULT_VARIABLE MOE_RESULT ERROR_VARIABLE MOE_ERROR)
+    if (NOT MOE_RESULT EQUAL 0)
+        message(FATAL_ERROR "patches/moe_prefetch.patch no longer applies to llama.cpp; update it for the new version (${MOE_ERROR})")
+    endif()
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${MOE_PATCH})
+
 add_subdirectory(${LLAMA_SRC} build-llama)
 
 # Combine devices: llama.cpp's RPC client aborts the whole app when a device drops out. Build it
