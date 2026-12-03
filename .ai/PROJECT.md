@@ -113,6 +113,35 @@ Paths are under `app/src/main/java/com/nikunj/gemmabuilder/`.
      ```
   5. Install on the phones.
 
+## Runbook: "build and install the NPU version on <phone>"
+
+When the owner says this, do steps 1-6 without asking for each one. It does **not** cover running models on the NPU, changing the app's settings, uninstalling, or publishing a release. Commands are for Git Bash in the repository root.
+
+1. **Pick the phone** with `adb devices -l`, match the name the owner gave by `model:` and use `adb -s <serial>` on every command. Never take "the first device": the S26 (`model:SM_S948U1`) and Pixel are often both connected, and one phone can be listed twice (IP and mDNS; either entry works). If it isn't listed or the name fits two phones, ask.
+2. **Check the chip:** `adb -s <serial> shell getprop ro.soc.manufacturer` and `... getprop ro.soc.model` (also `ro.build.version.sdk`, which must be 31 or higher).
+   - Not `QTI` (Google Tensor, MediaTek, Exynos): there is no Hexagon NPU. Say so and offer the normal build.
+   - `SM8850` (v81) is the only chip tested. `SM8750` (v79), `SM8650` (v75) and `SM8550` (v73) have matching libraries but are untested; say that. For any other Snapdragon, find its Hexagon version first; only v73, v75, v79, v81 and v85 are built.
+3. **Check the libraries** match the current source:
+   ```sh
+   (git -C app/src/main/cpp/llama.cpp rev-parse HEAD; cd app/src/main/cpp/patches && sha256sum *.patch) | diff - hexagon-libs/BUILT_FROM && echo LIBS_OK
+   ```
+   If the folder or `BUILT_FROM` is missing, or they differ, rebuild them (next section; needs Docker Desktop running, about 20 minutes, plus a 10 GB image download the first time, which needs the owner's OK). A leftover `hexagon-libs.off` is the same folder moved aside for a release: rename it back.
+4. **Build:**
+   ```sh
+   export ANDROID_HOME='C:\Users\Nikunj\Android\Sdk'
+   gradle testReleaseUnitTest assembleRelease --offline --console=plain -q
+   ```
+   Drop `--offline` on a machine that hasn't downloaded the dependencies. `keystore.properties` must exist, or the APK is unsigned (never print it).
+5. **Verify** `app/build/outputs/apk/release/app-release.apk`: `unzip -l` shows `libggml-hexagon.so` and five `libggml-htp-v*.so`; `apksigner verify --print-certs` shows `ad1dbbc3...`. This APK is about 131 MB.
+6. **Install** only when the owner isn't using the phone (`adb -s <serial> shell dumpsys activity activities | grep topResumedActivity` shows what is in front; if unsure, ask):
+   ```sh
+   adb -s <serial> install -r app/build/outputs/apk/release/app-release.apk
+   ```
+   If it fails with a signature or version-downgrade error, stop and ask. **Never uninstall to get around it**: that deletes chats and imported models.
+7. **Tell the owner** how to turn it on: Models > Advanced settings > GPU > **Hexagon NPU (experimental)**, with a GGUF model of at most 2.7 GB (Q4_0 is what was tested). The chat header then shows NPU. The choice appears whenever the libraries are in the APK, whatever the chip. Ask before running a model on the NPU yourself, and warn that on an untested chip the first run could crash or reboot the phone.
+
+Installing the GitHub release over this build removes the NPU option.
+
 ## Hexagon NPU libraries (optional)
 
 **Why a fresh checkout has no Hexagon:** the NPU option needs six compiled libraries. Part of them runs on the Snapdragon DSP and needs Qualcomm's Hexagon SDK, which the Android NDK and the normal Gradle build don't include. They were built once in a Docker image and copied into `hexagon-libs/`, which `.gitignore` excludes (about 20 MB of binaries tied to one llama.cpp version). The app code is committed; the libraries are not. Without the folder the build works as before and the option is hidden.
@@ -147,13 +176,19 @@ Paths are under `app/src/main/java/com/nikunj/gemmabuilder/`.
    mkdir -p hexagon-libs/arm64-v8a
    cp C:/b/sd/build/bin/libggml-hexagon.so C:/b/sd/build/ggml/src/ggml-hexagon/libggml-htp-v*.so hexagon-libs/arm64-v8a/
    ```
-5. `gradle testReleaseUnitTest assembleRelease`, then check the APK: `unzip -l app-release.apk | grep -E "hexagon|htp"` should list `libggml-hexagon.so` and the five `htp` files.
+5. Record what they were built from (the runbook above checks this):
+   ```sh
+   (git -C app/src/main/cpp/llama.cpp rev-parse HEAD; cd app/src/main/cpp/patches && sha256sum *.patch) > hexagon-libs/BUILT_FROM
+   ```
+6. `gradle testReleaseUnitTest assembleRelease`, then check the APK: `unzip -l app-release.apk | grep -E "hexagon|htp"` should list `libggml-hexagon.so` and the five `htp` files.
 
 **How the app uses them:** `GpuMode.HEXAGON` (native `gpu_mode` 3) in Models > Advanced settings; the manifest declares `libcdsprpc.so`; `llama_bridge.cpp` loads the library and registers it with `ggml_backend_hexagon_reg` (it is built without `GGML_BACKEND_DL`). Guards: model file at most 2.7 GB and 35% of RAM, 8K context, F16 KV, no saved prompt cache.
 
 **Safety:** an oversize model on the DSP (10 GB, from llama-bench) most likely kernel-panicked the S26. Don't loosen the size limit without testing on a spare device, and ask the owner before DSP tests on their phone.
 
 **Tested only on the Galaxy S26 Ultra (v81).** One short prompt each: Qwen3.5-4B Q4_0 22.5 tok/s and 0.80 s to first token (CPU 13.5, 5.60 s); LFM3 1.7B Q4_0 about 56 tok/s and 0.29 s (CPU 45.5, 0.10 s). Open: long prompts, load time, other Snapdragon generations, and building the libraries for releases automatically.
+
+**Vulkan is not in the app**, although the GPU setting offers it (it falls back to CPU). Only OpenCL was wired into `CMakeLists.txt`. llama.cpp's Vulkan backend also compiles its shaders with a tool built for the PC, so it needs a host C++ compiler and SPIRV-Headers / `vulkan.hpp` besides the NDK's `glslc`; the benchmark build did this by hand (`vcvarsall arm64`, short path `C:/b/vk`). On the S26 it was no faster than CPU. It might help non-Snapdragon GPUs, where there is no OpenCL path, but that is untested. To finish the option: set `GGML_VULKAN` in the app build with that host toolchain, or remove the choice.
 
 ## Important Decisions
 

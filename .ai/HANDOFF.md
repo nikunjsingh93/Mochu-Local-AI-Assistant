@@ -2,6 +2,12 @@
 
 **Hexagon:** how to rebuild its libraries, and why they aren't in git, is in `.ai/PROJECT.md` under "Hexagon NPU libraries (optional)". The code is committed as `617883d` (the "NOT committed" heading below is older).
 
+## 2026-12-02 (after release): NPU build-and-install runbook
+
+- Added to PROJECT.md: "Runbook: build and install the NPU version on <phone>", and why Vulkan is missing. Wrote `hexagon-libs/BUILT_FROM` (llama.cpp commit and patch hashes; local, gitignored).
+- Ran: the library check (match) and `gradle testReleaseUnitTest assembleRelease --offline` with the libraries present (exit 0; APK 131,170,567 bytes with the six libraries, certificate `ad1dbbc3`). Nothing installed. The docker rebuild and an install by following the runbook were not run. `app-release.apk` on this PC is now this NPU build, not the published 2.4.7.
+- Chips read over adb: S26 `QTI SM8850`; Pixel 8 Pro `Google Tensor G3` (no Hexagon).
+
 ## 2026-12-02 (release): v2.4.7, published without the Hexagon libraries
 
 - **In it:** MoE expert prefetch (e3af4ae), GPU setting with OpenCL and GGUF/LiteRT badges (90989b1, d79c582), Hexagon app code (617883d, hidden because the libraries are left out). The owner chose "release without NPU". Vulkan is still a choice in the setting but is not built in (falls back to CPU); the setting text now says so.
