@@ -1,5 +1,16 @@
 # Development Handoff
 
+**Hexagon:** how to rebuild its libraries, and why they aren't in git, is in `.ai/PROJECT.md` under "Hexagon NPU libraries (optional)". The code is committed as `617883d` (the "NOT committed" heading below is older).
+
+## 2026-12-02 (release): v2.4.7, published without the Hexagon libraries
+
+- **In it:** MoE expert prefetch (e3af4ae), GPU setting with OpenCL and GGUF/LiteRT badges (90989b1, d79c582), Hexagon app code (617883d, hidden because the libraries are left out). The owner chose "release without NPU". Vulkan is still a choice in the setting but is not built in (falls back to CPU); the setting text now says so.
+- **How it was built:** `mv hexagon-libs hexagon-libs.off`, `gradle testReleaseUnitTest assembleRelease --offline --console=plain -q` (exit 0, 117 tests, 0 failures), folder restored. APK 194,637,739 bytes, versionCode 43, certificate `ad1dbbc3`, no `hexagon`/`htp`/`libOpenCL.so` entries, `extractNativeLibs=false`.
+- **Not tested:** this exact APK on a device (it was not installed anywhere). The owner's S26 still has the earlier local build with Hexagon; installing 2.4.7 from GitHub removes the NPU option there.
+- **Hexagon license:** looked into, not settled (see PROJECT.md).
+- **Files changed for the release:** `app/build.gradle.kts`, `README.md`, `ModelDownloads.kt` (one sentence), `.ai/PROJECT.md`, `.ai/HANDOFF.md`.
+- **Next:** install 2.4.7 on the other test devices if the owner asks; settle the Hexagon license before shipping NPU libraries.
+
 ## 2026-12-02 (late): Hexagon test build (NOT committed, no model run on the DSP from the app yet)
 
 - `GpuMode.HEXAGON` (native `gpu_mode` 3), shown only when `libggml-hexagon.so` is in the build. Libraries go in the gitignored `hexagon-libs/arm64-v8a/` (`libggml-hexagon.so`, `libggml-htp-v73/75/79/81/85.so` from the docker build of the same llama.cpp submodule); with that folder present gradle extracts native libs and does not strip the htp files, without it the build is unchanged.

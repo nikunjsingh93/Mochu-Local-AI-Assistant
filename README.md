@@ -37,7 +37,8 @@ Try: *"https://www.amazon.com/dp/… show its current price"*, *"what's the NVDA
 ## App Features
 
 - **Smart cards** under answers: prices with history and the store's typical price, stocks and crypto, headlines, sports scores, product comparisons, recipes, document summaries with "ask more" buttons, and places with hours and Open in Maps
-- **Chat** with on-device models: Gemma 4 E2B/E4B on the GPU, and GGUF models (Qwen3.5, Gemma 3 1B, LFM2.5, LFM3, Bonsai, Inkling 2 Mini, Ternary Bonsai 2.5 27B) on the CPU, with visible thinking, a Quick / Balanced / Deep thinking button, a "Reading prompt n/total" counter, and model names marked GGUF or LiteRT
+- **Chat** with on-device models: Gemma 4 E2B/E4B on the GPU, and GGUF models (Qwen3.5, Gemma 3 1B, LFM2.5, LFM3, Bonsai, Inkling 2 Mini, Ternary Bonsai 2.5 27B) on the CPU (or, experimentally, a Snapdragon GPU for reading long prompts), with visible thinking, a Quick / Balanced / Deep thinking button, a "Reading prompt n/total" counter, and model names marked GGUF or LiteRT
+- **Models bigger than RAM (experimental)**: mixture-of-experts GGUF models stream the experts they need from storage; a 35B model (Ornith 1.5, IQ2) runs at about 7 tokens per second on a Galaxy S26 Ultra
 - **Small models for budget phones**: phones with 6 GB of RAM or less get a 1B-class model recommended
 - **Documents**: attach PDF, Word, text, CSV or code files and ask Mochu to summarize them or find things in them
 - **Photos**: ask about pictures and screenshots (Gemma 4 and the GGUF models with photo support)
@@ -121,7 +122,7 @@ Upgrading from v1.0.6 or earlier: v1.0.7 and later are signed with a new key, so
 - Jetpack Compose (Material 3)
 - Android WebView
 - LiteRT-LM Android runtime (`.litertlm` models, CPU/GPU/NPU)
-- llama.cpp via JNI (`.gguf` models, CPU)
+- llama.cpp via JNI (`.gguf` models: CPU, optional OpenCL GPU; Hexagon NPU in local builds, see `.ai/PROJECT.md`)
 - ML Kit (OCR / labeling helpers)
 
 ### Requirements
@@ -143,7 +144,7 @@ Upgrading from v1.0.6 or earlier: v1.0.7 and later are signed with a new key, so
 
 Current app version:
 
-- `versionName`: `2.4.6`
+- `versionName`: `2.4.7`
 - `applicationId`: `com.nikunj.mochu`
 
 LiteRT-LM dependency is pinned in app Gradle config. If your environment needs it, you can switch to `latest.release`.

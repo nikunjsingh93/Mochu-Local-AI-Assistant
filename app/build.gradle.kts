@@ -47,8 +47,8 @@ android {
         minSdk = 31
         // Google Play requires API 36 for new apps and updates from August 31, 2026.
         targetSdk = 36
-        versionCode = 42
-        versionName = "2.4.6"
+        versionCode = 43
+        versionName = "2.4.7"
 
         ndk {
             // On-device models only run on 64-bit Arm phones; this also drops the x86/armv7 copies
