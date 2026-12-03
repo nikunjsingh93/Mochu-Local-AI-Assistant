@@ -160,10 +160,10 @@ class BuilderViewModel : ViewModel() {
                 }
                 // An image model is used from Chat when asked; it never replaces the chat model.
                 if (MODEL_CATALOG.firstOrNull { it.id == id }?.isImage == true) return@collect
-                val owner = MODEL_CATALOG.firstOrNull { it.visionId == id }
-                if (owner != null) {
-                    // Photo support finished: reload the model that uses it so it can see photos.
-                    if (owner.fileName == savedModelName(context)) useDownloadedModel(context, owner.id)
+                val owners = MODEL_CATALOG.filter { it.visionId == id }
+                if (owners.isNotEmpty()) {
+                    // Photo support finished: reload the model in use, if it is one of these, so it can see photos.
+                    owners.firstOrNull { it.fileName == savedModelName(context) }?.let { useDownloadedModel(context, it.id) }
                 } else {
                     useDownloadedModel(context, id)
                     ensurePhotoSupport(context)
@@ -281,8 +281,10 @@ class BuilderViewModel : ViewModel() {
             saveModelName(appContext, "")
         }
         file.delete()
-        // Its photo-support file is no use without it.
-        model.visionId?.let { visionId -> MODEL_CATALOG.firstOrNull { it.id == visionId }?.let { downloadedModelFile(appContext, it).delete() } }
+        // Its photo-support file goes too, unless another downloaded model uses the same one.
+        if (!sharesVisionFile(model) { downloadedModelFile(appContext, it).exists() || partialModelFile(appContext, it).exists() }) {
+            model.visionId?.let { visionId -> MODEL_CATALOG.firstOrNull { it.id == visionId }?.let { downloadedModelFile(appContext, it).delete() } }
+        }
         if (wasActive) {
             _uiState.update {
                 it.copy(

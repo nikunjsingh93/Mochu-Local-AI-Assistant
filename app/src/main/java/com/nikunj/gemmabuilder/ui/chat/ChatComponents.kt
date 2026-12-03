@@ -212,6 +212,7 @@ fun ChatPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .leaveTextBoxOnTouch()
                     .verticalScroll(chatScrollState),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {

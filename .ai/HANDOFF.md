@@ -2,6 +2,38 @@
 
 **Hexagon:** how to rebuild its libraries, and why they aren't in git, is in `.ai/PROJECT.md` under "Hexagon NPU libraries (optional)". The code is committed as `617883d` (the "NOT committed" heading below is older).
 
+## 2026-12-03 (release): 2.5.0
+
+- **In it:** MTP for GGUF, the system-prompt cache fix, Unfinished downloads (entries below, then not committed), plus:
+  - **Message box:** one line until tapped, then text on top and buttons underneath; back to one line on a tap or scroll in the chat, or when the keyboard closes (`Composer`, `leaveTextBoxOnTouch`; Chat and Studio share it).
+  - **Hugging Face:** files from `…-MTP-GGUF` repositories are saved with `-MTP` added to the name (`hfLocalName`); separate `mtp-*` drafter files are no longer listed (`HfMtpNameTest`).
+- **Ran:** `tools\gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline` with `hexagon-libs/`: exit 0, 125 tests, 0 failures. `tools\test-native.bat`: passes.
+- **S26 (NPU build, `install -r`):** message box expanded and collapsed as above; two short chat turns with Qwen3.5 4B MTP: saved system-prompt cache loaded, follow-up reused 348/379 tokens, MTP guesses right 224/298 and 310/422, 22.6 and 18.4 tok/s. Test chat and draft removed. Not tried: Studio's message box, an in-app download of an MTP model, the system-prompt fix on regular Qwen3.5 4B (the owner deleted that model).
+
+## 2026-12-03: regular Qwen3.5 4B never saved its system-prompt cache; fixed (NOT committed, not run on a phone by this session)
+
+- **Cause (confirmed on the PC through llama.cpp's `common_chat_templates_apply`):** the template inside `Qwen3.5-4B-Q4_0.gguf` raises "No user query found in messages" when rendering only the system message, so `template_prefix_tokens` returned 0: no `.syscache` file and no checkpoint after the system prompt. The MTP file's template renders it.
+- **Fix:** new `app/src/main/cpp/prompt_prefix.h`; `template_prefix_tokens` uses it, and follows the renderer (Jinja or built-in) that made the prompt. How it works: PROJECT.md "System-prompt cache".
+- **Checked on the PC** (host build of llama.cpp, Qwen vocabulary from the MTP file, a made-up system prompt): the regular Qwen3.5 template goes from 0 to 278 shared tokens, the same for six different first messages. Of the templates in llama.cpp's `models/templates`, only Qwen3.5, TranslateGemma, Gemma 2 and Mistral Nemo changed (all from 0); the others that render kept the same boundary (four TTS templates can't render a chat). For the last three the boundary differed for some of the six test messages, so they may save more than one file (at most 6 are kept). Their own tokenizers were not used.
+- **Tests:** `app/src/test/cpp/prompt_prefix_test.cpp`, run with `tools\test-native.bat` (passes). `tools\gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline` with `hexagon-libs/` (stamp matched): exit 0, 123 tests, 0 failures; APK with Hexagon and Vulkan, certificate `ad1dbbc3`.
+- **To check on the S26:** after a model load with regular Qwen3.5 4B, logcat `ondevice-llama` should say "Saved the system prompt cache"; unload, load and send again: "Loaded the saved system prompt cache", with a short time to first token. A second new chat without unloading should reuse the prompt too. Another session is working in this checkout and said it would install a build on the S26; this session did not touch the phone.
+
+## 2026-12-03 (later): MTP for GGUF built and tested on the S26 (NOT committed)
+
+- **Changes:** MTP draft loop in `llama_bridge.cpp`; catalog entry "Qwen3.5 4B MTP" (`unsloth/Qwen3.5-4B-MTP-GGUF` @ `86835bf9`, shares the Qwen photo-support file; `sharesVisionFile`, `SharedVisionFileTest`); caption in Settings. How it works: PROJECT.md "MTP (GGUF)".
+- **Ran:** `tools\gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline` with `hexagon-libs/`: exit 0, 123 tests, 0 failures. NPU build (still named 2.4.9) `install -r` on the S26.
+- **First run crashed** (`MTP block missing nextn.eh_proj`): `llama_model_params.load_mtp` is false by default. Fixed.
+- **S26, CPU, in the app, MTP vs the regular Qwen3.5 4B (tok/s shown in chat).** Thinking Quick (MTP at 8K context, regular at 64K): sky question 18.1 vs 14.4; code rewrite follow-up 16.2 vs 6.1 (outlier, phone warm, cause unknown); rename follow-up 16.3 vs 13.3 (the regular model had auto-unloaded). Thinking Off: code rewrite 23.8 vs 16.6; sky question 17.6 vs 15.9. Guesses right: 61-90%. One run each. Extra RAM was not measured.
+- **Checked:** follow-ups reuse the cache through checkpoints; the saved system-prompt cache loads with its `.mtp` file after a reload; thinking budget cut-off (inject) gave normal replies; a drawn test image was described correctly and the next text turn drafted again. Not tried: Stop in the middle of a reply, a context filling up, downloading the entry from inside the app (the file was pushed from the PC), imported or non-Qwen MTP files, 64K context with MTP.
+- **Left on the S26:** the MTP model file (2.67 GB) and its saved prompt cache. Test chats and the test image removed; active model back to Qwen3.5 4B, thinking back to Quick. The owner's three older chats were kept.
+- **Seen, not fixed:** the regular `Qwen3.5-4B-Q4_0.gguf` never saves a system-prompt cache (no `.syscache` file, no checkpoint before the user message), so the first message after each load rereads about 350 tokens (about 5-6 s). Probably its chat template rejects a render with only a system message; not confirmed.
+
+## 2026-12-03 (after 2.4.9): Unfinished downloads section (NOT committed); speculation test started
+
+- Models page now lists leftover `.part` files under all models (Continue / Finish, Delete with confirmation); `unfinishedDownloads` in `ModelCatalog.kt`, `HfDownloads.findByFileName`, `UnfinishedDownloadTest`. 121 tests passed. NPU build (same version 2.4.9) installed on the S26.
+- The owner asked why Mochu used about 10 GB: a 6.23 GB `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf.part` that looks fully downloaded but never verified. Left for the owner to Finish or Delete.
+- Speculative decoding experiment finished: MTP (2 guesses) was faster on Qwen3.5 4B, n-gram was not; numbers in PROJECT.md "Speculative decoding measurements". Test files removed from the S26. The downloaded MTP model stays on the PC at `C:/b/mtp-dl/` (2,669,209,920 bytes, SHA-256 `14e6ef39...`). Next, if the owner agrees: build MTP into Mochu.
+
 ## 2026-12-03 (release): v2.4.9 published; NPU build of 2.4.9 on the S26
 
 - Committed as `fbedd4d` and released: https://github.com/nikunjsingh93/Mochu-Local-AI-Assistant/releases/tag/v2.4.9 (without Hexagon; APK 215,596,736 bytes, versionCode 45, SHA-256 `013fc36d...`, certificate `ad1dbbc3`, 120 tests passed).

@@ -280,7 +280,7 @@ fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Speculative decoding / MTP")
                             Text(
-                                "LiteRT models with a built-in drafter only. It guesses several words ahead to reply faster.",
+                                "For LiteRT models with a built-in drafter: guesses several words ahead to reply faster. GGUF models with MTP (Qwen3.5 4B MTP) always use it on the CPU.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

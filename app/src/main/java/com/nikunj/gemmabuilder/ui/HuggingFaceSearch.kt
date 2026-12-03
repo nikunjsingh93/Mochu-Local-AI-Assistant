@@ -131,7 +131,7 @@ private fun HfFileRow(
 ) {
     val id = HfDownloads.idFor(repo, file)
     val download = state.modelDownloads[id]
-    val have = file.fileName in state.importedModels
+    val have = hfLocalName(repo, file.path) in state.importedModels
     val gb = file.sizeBytes / 1e9
     // Rough fit: the model plus about 1.5 GB for the app and context must fit in this device's RAM.
     val fit = when {

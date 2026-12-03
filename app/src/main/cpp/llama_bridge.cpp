@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <mutex>
 #include <thread>
@@ -27,8 +28,10 @@
 #include "gguf.h"
 #include "llama.h"
 #include "sampling.h"
+#include "speculative.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
+#include "prompt_prefix.h"
 
 #define LOG_TAG "ondevice-llama"
 #define LOGi(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -41,6 +44,8 @@ constexpr int BATCH_SIZE = 512;
 // The prompt is read in pieces this big so the app can show how far along it is.
 constexpr int PREFILL_CHUNK = 32;
 constexpr size_t MAX_CHECKPOINTS = 3;
+// MTP guesses per step. On the S26, two were faster than none with Qwen3.5 4B and four were slower.
+constexpr int MTP_DRAFT = 2;
 
 // Return codes shared with LlamaCppNative.kt.
 constexpr int SEND_OK = 0;
@@ -63,6 +68,7 @@ const char *const CPU_VARIANTS[] = {
 struct Checkpoint {
     size_t n_tokens = 0;
     std::vector<uint8_t> data;
+    std::vector<uint8_t> draft_state;  // what the MTP drafter carries from the last of those tokens
 };
 
 struct Session {
@@ -70,6 +76,7 @@ struct Session {
     llama_context *ctx = nullptr;
     common_batch batch;
     common_chat_templates_ptr templates;
+    bool jinja = true;                // false after a prompt had to be made with the built-in template
     common_sampler *sampler = nullptr;
     mtmd_context *mtmd = nullptr;     // vision encoder (mmproj), when the model has one
 
@@ -92,7 +99,69 @@ struct Session {
     std::atomic<int> prefill_total{0};  // prompt tokens this turn has to read; 0 when not reading
     long long kv_per_token = 0;       // KV bytes that grow with each token of context
     long long kv_fixed = 0;           // KV bytes that don't (sliding-window and recurrent state)
+
+    // MTP: some GGUF files carry small extra heads that guess the next tokens. The model checks the guesses in one
+    // pass, so the reply is the one it would have written anyway, only sooner when the guesses are right.
+    llama_context *draft_ctx = nullptr;
+    common_speculative *spec = nullptr;
+    bool drafting = false;            // the drafter's cache matches ours (not after photos)
+    std::deque<llama_token> unshown;  // sampled but not yet returned; all but the newest are in the cache
+    bool has_next = false;            // the newest sampled token, [next], is not in the cache yet
+    llama_token next = 0;
+    int drafted = 0;
+    int accepted = 0;
 };
+
+// Drops the drafter's cache from [pos] on.
+void trim_draft(Session *s, size_t pos) {
+    if (!s->draft_ctx) return;
+    llama_memory_t mem = llama_get_memory(s->draft_ctx);
+    if (pos == 0) llama_memory_clear(mem, false);
+    else if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(pos), -1)) s->drafting = false;
+}
+
+// Reads s->batch into the model, and into the drafter when it is following along.
+bool decode_batch(Session *s) {
+    if (llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, s->batch.get()) != 0) return false;
+    if (s->drafting && !common_speculative_process(s->spec, s->batch)) {
+        LOGw("The MTP drafter failed; continuing without it.");
+        s->drafting = false;
+    }
+    return true;
+}
+
+// Sets up MTP for a model that has the heads. Leaves the session without it if anything is missing.
+void start_drafter(Session *s, const llama_context_params &target) {
+    llama_context_params params = target;
+    params.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+    params.n_ctx = llama_n_ctx(s->ctx);
+    params.n_rs_seq = 0;
+    params.ctx_other = s->ctx;
+    params.type_k = GGML_TYPE_F16;
+    params.type_v = GGML_TYPE_F16;
+    s->draft_ctx = llama_init_from_model(s->model, params);
+    if (!s->draft_ctx) {
+        LOGw("Could not create the MTP context.");
+        return;
+    }
+    try {
+        common_params_speculative spec;
+        spec.types = {COMMON_SPECULATIVE_TYPE_DRAFT_MTP};
+        spec.draft.n_max = MTP_DRAFT;
+        spec.draft.ctx_tgt = s->ctx;
+        spec.draft.ctx_dft = s->draft_ctx;
+        s->spec = common_speculative_init(spec, 1);
+    } catch (const std::exception &e) {
+        LOGw("Could not start MTP: %s", e.what());
+    }
+    if (!s->spec) {
+        llama_free(s->draft_ctx);
+        s->draft_ctx = nullptr;
+        return;
+    }
+    s->drafting = true;
+    LOGi("MTP on: up to %d guesses per step.", MTP_DRAFT);
+}
 
 // KV cache sizes llama.cpp logs while creating a context ("size = X MiB (N cells, ..."), read back
 // after the load so the app knows how much memory the context takes.
@@ -159,30 +228,37 @@ std::string render_chat(Session *s) {
     // string as before, which the prompt cache compares against.
     try {
         inputs.use_jinja = true;
-        return common_chat_templates_apply(s->templates.get(), inputs).prompt.str();
+        const std::string prompt = common_chat_templates_apply(s->templates.get(), inputs).prompt.str();
+        s->jinja = true;
+        return prompt;
     } catch (const std::exception &e) {
         LOGw("Jinja chat template failed (%s); using the built-in template.", e.what());
+        s->jinja = false;
         inputs.use_jinja = false;
         return common_chat_templates_apply(s->templates.get(), inputs).prompt.str();
     }
 }
 
 // How many leading tokens of [tokens] belong to the first [count] messages alone (0 if it can't be told).
+// Renders them the way render_chat made the prompt; see prompt_prefix.h for templates that can't do that directly.
 size_t template_prefix_tokens(Session *s, const std::vector<llama_token> &tokens, size_t count) {
-    try {
+    const bool user_next = count < s->messages.size() && s->messages[count].role == "user";
+    const bool system_only = count == 1 && s->messages.front().role == "system";
+    return prefix_before(tokens, user_next, system_only, [&](const std::string *extra) {
         common_chat_templates_inputs inputs;
         inputs.messages.assign(s->messages.begin(), s->messages.begin() + static_cast<long>(count));
+        if (extra) {
+            common_chat_msg user;
+            user.role = "user";
+            user.content = *extra;
+            inputs.messages.push_back(user);
+        }
         inputs.add_generation_prompt = false;
         inputs.enable_thinking = s->thinking;
-        inputs.use_jinja = true;
+        inputs.use_jinja = s->jinja;
         const std::string text = common_chat_templates_apply(s->templates.get(), inputs).prompt.str();
-        const std::vector<llama_token> part = common_tokenize(s->ctx, text, true, true);
-        size_t n = 0;
-        while (n < part.size() && n < tokens.size() && part[n] == tokens[n]) n++;
-        return n;
-    } catch (const std::exception &) {
-        return 0;
-    }
+        return common_tokenize(s->ctx, text, true, true);
+    });
 }
 
 // Remembers the state after the first [at] cached tokens. Only the part that can't be rewound is copied.
@@ -195,6 +271,7 @@ void save_checkpoint(Session *s, size_t at) {
     const size_t got = llama_state_seq_get_data_ext(s->ctx, point.data.data(), point.data.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
     if (got == 0) return;
     point.data.resize(got);
+    if (s->drafting) common_speculative_get_state(s->spec, 0, point.draft_state);
     if (s->checkpoints.size() >= MAX_CHECKPOINTS) s->checkpoints.erase(s->checkpoints.begin());
     LOGi("Checkpoint at %zu tokens (%.1f MB).", at, got / 1e6);
     s->checkpoints.push_back(std::move(point));
@@ -209,6 +286,7 @@ size_t rewind_to_checkpoint(Session *s, size_t n_keep) {
         const Checkpoint &point = s->checkpoints.back();
         if (llama_state_seq_set_data_ext(s->ctx, point.data.data(), point.data.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) > 0 &&
             llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(point.n_tokens), -1)) {
+            if (s->spec && !point.draft_state.empty()) common_speculative_set_state(s->spec, 0, point.draft_state);
             return point.n_tokens;
         }
         LOGw("Could not go back to the checkpoint at %zu tokens.", point.n_tokens);
@@ -242,6 +320,10 @@ void finish_reply(Session *s) {
     msg.content = s->reply;
     s->messages.push_back(msg);
     s->generating = false;
+    s->unshown.clear();
+    s->has_next = false;
+    if (s->drafted > 0) LOGi("MTP: %d of %d guesses were right.", s->accepted, s->drafted);
+    s->drafted = s->accepted = 0;
 }
 
 jbyteArray to_bytes(JNIEnv *env, const std::string &text) {
@@ -268,6 +350,78 @@ void start_reply(Session *s, int max_output, const std::string &prompt) {
     s->generated = 0;
     s->max_output = max_output > 0 ? max_output : static_cast<int>(llama_n_ctx(s->ctx));
     s->generating = true;
+    s->unshown.clear();
+    s->has_next = false;
+    s->drafted = s->accepted = 0;
+    if (s->drafting) common_speculative_begin(s->spec, 0, s->cached);
+}
+
+// Decodes the newest sampled token together with the drafter's guesses for what follows, keeps the guesses the
+// model agrees with and takes the rest out of the cache again. Fills s->unshown with at least one new token.
+bool draft_step(Session *s) {
+    const size_t pos = s->cached.size();
+    const int room = static_cast<int>(llama_n_ctx(s->ctx)) - static_cast<int>(pos) - 2;
+    const int n_max = std::min({MTP_DRAFT, room, s->max_output - s->generated - 1});
+    llama_tokens draft;
+    if (s->drafting && n_max > 0) {
+        common_speculative_draft_params &params = common_speculative_get_draft_params(s->spec, 0);
+        params.drafting = true;
+        params.n_max = n_max;
+        params.pos0 = static_cast<llama_pos>(pos);
+        params.id_last = s->next;
+        params.prompt = &s->cached;
+        params.result = &draft;
+        common_speculative_draft(s->spec);
+        trim_draft(s, pos);  // the drafter's tentative entries
+    }
+    const llama_vocab *vocab = llama_model_get_vocab(s->model);
+    // An end-of-reply token is left for the model itself to choose, so it never goes into the cache.
+    draft.erase(std::find_if(draft.begin(), draft.end(), [vocab](llama_token t) { return llama_vocab_is_eog(vocab, t); }), draft.end());
+
+    s->batch.clear();
+    s->batch.add(s->next, static_cast<llama_pos>(pos), 0, true);
+    for (size_t i = 0; i < draft.size(); i++) s->batch.add(draft[i], static_cast<llama_pos>(pos + 1 + i), 0, true);
+    if (!decode_batch(s)) return false;
+    const std::vector<llama_token> ids = common_sampler_sample_and_accept_n(s->sampler, s->ctx, draft);
+    if (s->drafting) common_speculative_accept(s->spec, 0, static_cast<uint16_t>(ids.size() - 1));
+    s->drafted += static_cast<int>(draft.size());
+    s->accepted += static_cast<int>(ids.size()) - 1;
+
+    // The cache keeps the token we started from and every agreed guess; the last of [ids] is not decoded yet.
+    s->cached.push_back(s->next);
+    s->cached.insert(s->cached.end(), ids.begin(), ids.end() - 1);
+    if (ids.size() < draft.size() + 1) {
+        if (!llama_memory_seq_rm(llama_get_memory(s->ctx), 0, static_cast<llama_pos>(s->cached.size()), -1)) {
+            LOGe("Could not take wrong guesses out of the cache.");
+            llama_memory_clear(llama_get_memory(s->ctx), false);
+            s->checkpoints.clear();
+            s->cached.clear();
+            return false;
+        }
+        trim_draft(s, s->cached.size());
+    }
+    s->unshown.assign(ids.begin(), ids.end());
+    s->next = ids.back();
+    return true;
+}
+
+// Brings the cache to exactly the tokens returned so far, so more text can be added after them.
+bool settle_cache(Session *s) {
+    if (!s->has_next) return true;
+    if (s->unshown.empty()) {
+        s->batch.clear();
+        s->batch.add(s->next, static_cast<llama_pos>(s->cached.size()), 0, false);
+        if (!decode_batch(s)) return false;
+        s->cached.push_back(s->next);
+    } else if (s->unshown.size() > 1) {
+        const size_t keep = s->cached.size() - (s->unshown.size() - 1);
+        if (!llama_memory_seq_rm(llama_get_memory(s->ctx), 0, static_cast<llama_pos>(keep), -1)) return false;
+        s->cached.resize(keep);
+        trim_draft(s, keep);
+    }
+    s->unshown.clear();
+    s->has_next = false;
+    return true;
 }
 
 // A turn with photos: the chat is rendered with a media marker per photo, the photos are encoded
@@ -318,6 +472,7 @@ int send_with_images(Session *s, const std::string &text, const std::vector<std:
     llama_memory_clear(mem, false);
     s->checkpoints.clear();
     s->cached.clear();
+    s->drafting = false;  // until the next turn that starts from an empty cache
     llama_pos new_n_past = 0;
     const int32_t res = mtmd_helper_eval_chunks(s->mtmd, s->ctx, chunks, 0, 0, BATCH_SIZE, true, &new_n_past);
     mtmd_input_chunks_free(chunks);
@@ -703,6 +858,9 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
             }
         }
     }
+    // MTP is used on the CPU only; it has not been tried with a GPU, the NPU or other devices. llama.cpp leaves a
+    // file's MTP weights out unless asked, and creating the MTP context without them aborts.
+    model_params.load_mtp = !has_cluster && !hexagon && g_gpu_note.rfind("GPU:", 0) != 0;
     llama_model *model = llama_model_load_from_file(path, model_params);
     env->ReleaseStringUTFChars(jmodel_path, path);
     // If the NPU can't take the model, load it again on the CPU.
@@ -736,6 +894,13 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
         ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
     }
     g_kv_lines.clear();
+    const bool mtp = model_params.load_mtp && llama_model_n_layer_nextn(model) > 0;
+    if (mtp) {
+        const auto limits = common_speculative_get_output_limits(BATCH_SIZE, 1, MTP_DRAFT);
+        ctx_params.n_rs_seq = MTP_DRAFT;  // lets hybrid models (Qwen3.5) take wrong guesses back
+        ctx_params.n_outputs_max = limits.total;
+        ctx_params.n_outputs_max_per_seq = limits.per_seq;
+    }
     llama_context *ctx = llama_init_from_model(model, ctx_params);
     if (!ctx) {
         LOGe("Could not create context (n_ctx=%d).", ctx_params.n_ctx);
@@ -750,6 +915,11 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
     // not tested, so none are used there.
     if (!has_cluster && !hexagon) s->cache_base = model_path;
     s->kv_type = used_kv_type;
+    // This runs a tiny decode and empties the cache again.
+    const auto removal = common_context_can_seq_rm(ctx);
+    s->needs_checkpoints = removal != COMMON_CONTEXT_SEQ_RM_TYPE_PART || llama_model_n_swa(model) > 0;
+    // Wrong guesses have to come out of the cache again, which not every kind of model allows.
+    if (mtp && (removal == COMMON_CONTEXT_SEQ_RM_TYPE_RS || !s->needs_checkpoints)) start_drafter(s, ctx_params);
     const unsigned ctx_cells = llama_n_ctx(ctx);
     for (const auto &[mib, cells] : g_kv_lines) {
         const auto bytes = static_cast<long long>(mib * 1024.0 * 1024.0);
@@ -757,8 +927,6 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
         else s->kv_fixed += bytes;
     }
     g_kv_lines.clear();
-    // This runs a tiny decode and empties the cache again.
-    s->needs_checkpoints = common_context_can_seq_rm(ctx) != COMMON_CONTEXT_SEQ_RM_TYPE_PART || llama_model_n_swa(model) > 0;
     s->batch = common_batch(ctx);
     try {
         s->templates = common_chat_templates_init(model, "");
@@ -768,6 +936,8 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
             s->templates = common_chat_templates_init(model, "chatml");
         } catch (const std::exception &e2) {
             LOGe("chatml template failed too: %s", e2.what());
+            if (s->spec) common_speculative_free(s->spec);
+            if (s->draft_ctx) llama_free(s->draft_ctx);
             llama_free(ctx);
             llama_model_free(model);
             delete s;
@@ -782,6 +952,8 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
     s->sampler = common_sampler_init(model, sparams);
     if (!s->sampler) {
         LOGe("Could not create sampler.");
+        if (s->spec) common_speculative_free(s->spec);
+        if (s->draft_ctx) llama_free(s->draft_ctx);
         llama_free(ctx);
         llama_model_free(model);
         delete s;
@@ -820,7 +992,7 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeDescribe(JNIEnv *env, jobject, jlong handle) {
     char desc[128];
     llama_model_desc(session(handle)->model, desc, sizeof(desc));
-    return env->NewStringUTF(desc);
+    return env->NewStringUTF((std::string(desc) + (session(handle)->spec ? " · MTP" : "")).c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -892,6 +1064,10 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
         n_keep = 0;
     }
     s->cached.resize(n_keep);
+    if (s->spec) {
+        if (n_keep == 0) s->drafting = true;
+        trim_draft(s, n_keep);
+    }
     LOGi("Prompt of %zu tokens: %zu already in the cache, %zu to read.", tokens.size(), n_keep, tokens.size() - n_keep);
 
     // Where to be able to come back to next time: just before this message and just after it.
@@ -909,11 +1085,12 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
     std::string sys_file;
     if (n_keep == 0 && !s->cache_base.empty() && !s->messages.empty() && s->messages.front().role == "system") {
         sys_len = template_prefix_tokens(s, tokens, 1);
-        if (sys_len >= 24 && sys_len < tokens.size()) {
+        if (sys_len >= MIN_SYSTEM_PREFIX && sys_len < tokens.size()) {
             uint64_t h = 1469598103934665603ULL;
             auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ULL; };
             mix(static_cast<uint64_t>(n_ctx));
             mix(static_cast<uint64_t>(s->kv_type));
+            if (s->spec) mix(0x6d7470);  // saved with a second file for the drafter
             std::error_code ec;
             mix(static_cast<uint64_t>(std::filesystem::file_size(s->cache_base, ec)));
             for (size_t k = 0; k < sys_len; k++) mix(static_cast<uint64_t>(tokens[k]));
@@ -924,7 +1101,15 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
                 std::vector<llama_token> saved(sys_len);
                 size_t n_saved = 0;
                 const size_t got = llama_state_seq_load_file(s->ctx, sys_file.c_str(), 0, saved.data(), saved.size(), &n_saved);
-                if (got > 0 && n_saved == sys_len && std::equal(saved.begin(), saved.end(), tokens.begin())) {
+                bool usable = got > 0 && n_saved == sys_len && std::equal(saved.begin(), saved.end(), tokens.begin());
+                if (usable && s->drafting) {
+                    const std::string draft_file = sys_file + ".mtp";
+                    size_t n_draft_saved = 0;
+                    usable = std::filesystem::exists(draft_file, ec) &&
+                             llama_state_seq_load_file(s->draft_ctx, draft_file.c_str(), 0, saved.data(), saved.size(), &n_draft_saved) > 0 &&
+                             n_draft_saved == sys_len;
+                }
+                if (usable) {
                     s->cached.assign(tokens.begin(), tokens.begin() + static_cast<long>(sys_len));
                     n_keep = sys_len;
                     LOGi("Loaded the saved system prompt cache (%zu tokens).", sys_len);
@@ -934,6 +1119,7 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
                     llama_memory_clear(mem, false);
                     s->checkpoints.clear();
                     s->cached.clear();
+                    trim_draft(s, 0);
                     std::filesystem::remove(sys_file, ec);
                 }
             }
@@ -958,7 +1144,7 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
         for (size_t j = i; j < end; j++) {
             s->batch.add(tokens[j], static_cast<llama_pos>(j), 0, j == tokens.size() - 1);
         }
-        if (llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, s->batch.get()) != 0) {
+        if (!decode_batch(s)) {
             LOGe("Prompt decode failed at token %zu.", i);
             llama_memory_clear(mem, false);
             s->cached.clear();
@@ -971,7 +1157,8 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
         s->prefill_done = static_cast<int>(end - n_keep);
         if (std::find(marks.begin(), marks.end(), end) != marks.end()) save_checkpoint(s, end);
         if (!sys_file.empty() && end == sys_len) {
-            if (llama_state_seq_save_file(s->ctx, sys_file.c_str(), 0, tokens.data(), sys_len) > 0) {
+            if (llama_state_seq_save_file(s->ctx, sys_file.c_str(), 0, tokens.data(), sys_len) > 0 &&
+                (!s->drafting || llama_state_seq_save_file(s->draft_ctx, (sys_file + ".mtp").c_str(), 0, tokens.data(), sys_len) > 0)) {
                 LOGi("Saved the system prompt cache (%zu tokens).", sys_len);
                 prune_prompt_caches(s->cache_base);
             }
@@ -1005,26 +1192,47 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeNextToken(JNIEnv *env, jobject
     }
 
     const int n_ctx = static_cast<int>(llama_n_ctx(s->ctx));
-    if (s->generated >= s->max_output || static_cast<int>(s->cached.size()) >= n_ctx - 1) {
+    if (s->generated >= s->max_output || (s->unshown.empty() && static_cast<int>(s->cached.size()) >= n_ctx - 1)) {
         finish_reply(s);
         return nullptr;
     }
 
-    const llama_token id = common_sampler_sample(s->sampler, s->ctx, -1);
-    common_sampler_accept(s->sampler, id, true);
+    llama_token id;
+    if (!s->unshown.empty()) {
+        id = s->unshown.front();
+        s->unshown.pop_front();
+    } else if (s->has_next) {
+        // MTP: read the last token along with some guesses, which usually yields more than one new token.
+        if (!draft_step(s)) {
+            LOGe("Token decode failed.");
+            finish_reply(s);
+            return nullptr;
+        }
+        id = s->unshown.front();
+        s->unshown.pop_front();
+    } else {
+        id = common_sampler_sample(s->sampler, s->ctx, -1);
+        common_sampler_accept(s->sampler, id, true);
+        if (s->drafting) {
+            s->next = id;
+            s->has_next = true;
+        }
+    }
     if (llama_vocab_is_eog(llama_model_get_vocab(s->model), id)) {
         finish_reply(s);
         return nullptr;
     }
 
-    s->batch.clear();
-    s->batch.add(id, static_cast<llama_pos>(s->cached.size()), 0, true);
-    if (llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, s->batch.get()) != 0) {
-        LOGe("Token decode failed.");
-        finish_reply(s);
-        return nullptr;
+    if (!s->has_next) {
+        s->batch.clear();
+        s->batch.add(id, static_cast<llama_pos>(s->cached.size()), 0, true);
+        if (!decode_batch(s)) {
+            LOGe("Token decode failed.");
+            finish_reply(s);
+            return nullptr;
+        }
+        s->cached.push_back(id);
     }
-    s->cached.push_back(id);
     s->generated++;
 
     s->pending += common_token_to_piece(s->ctx, id);
@@ -1055,12 +1263,13 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeInject(JNIEnv *env, jobject, j
     env->ReleaseStringUTFChars(jtext, chars);
     const std::vector<llama_token> tokens = common_tokenize(s->ctx, text, false, true);
     const int n_ctx = static_cast<int>(llama_n_ctx(s->ctx));
-    if (tokens.empty() || static_cast<int>(s->cached.size() + tokens.size()) >= n_ctx - 1) return JNI_FALSE;
+    if (tokens.empty() || static_cast<int>(s->cached.size() + tokens.size()) >= n_ctx - 2) return JNI_FALSE;
+    if (!settle_cache(s)) return JNI_FALSE;
     s->batch.clear();
     for (size_t i = 0; i < tokens.size(); i++) {
         s->batch.add(tokens[i], static_cast<llama_pos>(s->cached.size() + i), 0, i == tokens.size() - 1);
     }
-    if (llama_process(s->ctx, LLAMA_PROCESS_TYPE_DECODE, s->batch.get()) != 0) return JNI_FALSE;
+    if (!decode_batch(s)) return JNI_FALSE;
     for (const auto t : tokens) {
         common_sampler_accept(s->sampler, t, true);
         s->cached.push_back(t);
@@ -1084,6 +1293,8 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeFree(JNIEnv *, jobject, jlong 
     if (s->mtmd) mtmd_free(s->mtmd);
     s->templates.reset();
     s->batch = common_batch();
+    if (s->spec) common_speculative_free(s->spec);
+    if (s->draft_ctx) llama_free(s->draft_ctx);
     llama_free(s->ctx);
     llama_model_free(s->model);
     delete s;

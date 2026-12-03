@@ -122,6 +122,14 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 
 /** Name shown for the selected model, e.g. "Gemma 4 E2B" for gemma-4-E2B-it.litertlm. */
 fun modelDisplayName(fileName: String): String {
@@ -200,7 +208,7 @@ fun AssistantChatScreen(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
         )
 
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().leaveTextBoxOnTouch()) {
             if (state.messages.isEmpty() && state.streamingReply == null) {
                 WelcomeState(state, onOpenModels, onDownloadModel, onPromptChange, onSend, onBuildInStudio)
             } else {
@@ -746,6 +754,19 @@ private fun ThinkingDots() {
     }
 }
 
+/** Touching or scrolling this area takes the focus from the message box, which closes the keyboard and shrinks it. */
+@Composable
+fun Modifier.leaveTextBoxOnTouch(): Modifier {
+    val focusManager = LocalFocusManager.current
+    return pointerInput(focusManager) {
+        awaitEachGesture {
+            // Only watches: the touch still reaches buttons, links and the list.
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            focusManager.clearFocus()
+        }
+    }
+}
+
 /** Rounded message box with a circular send button, shared by Chat and Studio. */
 @Composable
 fun Composer(
@@ -764,68 +785,89 @@ fun Composer(
     listening: Boolean = false,
     micLevel: Float = 0f
 ) {
+    // One line until the box is tapped. While typing, the text gets the whole width, with the buttons below.
+    var focused by remember { mutableStateOf(false) }
+    val expanded = focused
+    // Closing the keyboard leaves the box focused, so let the focus go with it.
+    val focusManager = LocalFocusManager.current
+    val keyboardShown = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var keyboardWasShown by remember { mutableStateOf(false) }
+    LaunchedEffect(keyboardShown) {
+        if (keyboardWasShown && !keyboardShown && focused) focusManager.clearFocus()
+        keyboardWasShown = keyboardShown
+    }
+    val sendButton: @Composable () -> Unit = {
+        val showStop = busy && onStop != null
+        val showMic = !showStop && onMic != null && (listening || (!canSend && text.isBlank() && enabled))
+        FilledIconButton(
+            onClick = {
+                when {
+                    showStop -> onStop?.invoke()
+                    showMic -> onMic?.invoke()
+                    else -> onSend()
+                }
+            },
+            enabled = canSend || showStop || showMic,
+            shape = CircleShape,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest
+            ),
+            modifier = Modifier
+                .size(44.dp)
+                // The button swells with your voice while listening.
+                .graphicsLayer {
+                    val scale = if (listening) 1f + micLevel * 0.18f else 1f
+                    scaleX = scale
+                    scaleY = scale
+                }
+        ) {
+            if (showStop) {
+                Icon(Icons.Rounded.Stop, contentDescription = "Stop")
+            } else if (showMic) {
+                Icon(
+                    if (listening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
+                    contentDescription = if (listening) "Stop listening" else "Talk"
+                )
+            } else {
+                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Send")
+            }
+        }
+    }
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            Modifier.padding(start = if (leading != null) 4.dp else 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            leading?.let { Box(Modifier.padding(bottom = 4.dp)) { it() } }
-            TextField(
-                value = text,
-                onValueChange = onTextChange,
-                enabled = enabled,
-                placeholder = { Text(placeholder) },
-                maxLines = 6,
-                textStyle = MaterialTheme.typography.bodyLarge,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent
-                ),
-                modifier = Modifier.weight(1f)
-            )
-            val showStop = busy && onStop != null
-            val showMic = !showStop && onMic != null && (listening || (!canSend && text.isBlank() && enabled))
-            FilledIconButton(
-                onClick = {
-                    when {
-                        showStop -> onStop?.invoke()
-                        showMic -> onMic?.invoke()
-                        else -> onSend()
-                    }
-                },
-                enabled = canSend || showStop || showMic,
-                shape = CircleShape,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                ),
-                modifier = Modifier
-                    .padding(bottom = 4.dp)
-                    .size(44.dp)
-                    // The button swells with your voice while listening.
-                    .graphicsLayer {
-                        val scale = if (listening) 1f + micLevel * 0.18f else 1f
-                        scaleX = scale
-                        scaleY = scale
-                    }
-            ) {
-                if (showStop) {
-                    Icon(Icons.Rounded.Stop, contentDescription = "Stop")
-                } else if (showMic) {
-                    Icon(
-                        if (listening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
-                        contentDescription = if (listening) "Stop listening" else "Talk"
-                    )
-                } else {
-                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Send")
+        Column(Modifier.padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = if (expanded) 6.dp else 4.dp)) {
+            // The text field stays in this row in both shapes: moving it would drop the focus and the keyboard.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!expanded) leading?.invoke()
+                TextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    enabled = enabled,
+                    placeholder = { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    // A draft left in the box is cut to one line until the box is tapped again.
+                    maxLines = if (expanded) 6 else 1,
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent
+                    ),
+                    modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused }
+                )
+                if (!expanded) sendButton()
+            }
+            if (expanded) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    leading?.invoke()
+                    Spacer(Modifier.weight(1f))
+                    sendButton()
                 }
             }
         }

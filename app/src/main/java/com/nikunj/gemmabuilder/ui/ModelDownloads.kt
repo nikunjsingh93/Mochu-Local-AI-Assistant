@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 
@@ -261,6 +262,7 @@ fun ModelDownloadsScreen(
                     onContextChange = onContextChange,
                     onImageSettingsChange = onImageSettingsChange
                 )
+                UnfinishedDownloadsSection(state, onDownload = startDownload, onCancel = onCancel)
             }
         }
     }
@@ -276,6 +278,68 @@ fun ModelDownloadsScreen(
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
             }
+        )
+    }
+}
+
+/** What's left of downloads that never finished, listed under all the models so it can't be lost track of. */
+@Composable
+private fun UnfinishedDownloadsSection(state: BuilderUiState, onDownload: (String) -> Unit, onCancel: (String) -> Unit) {
+    val context = LocalContext.current
+    var changes by remember { mutableIntStateOf(0) }
+    var pending by remember { mutableStateOf<UnfinishedDownload?>(null) }
+    val items = remember(state.modelDownloads, changes) { unfinishedDownloads(context) }
+    if (items.isEmpty()) return
+    Text("Unfinished downloads", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+    Text(
+        "Left over from downloads that stopped part way. They take up storage until you finish or delete them.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    items.forEach { item ->
+        val model = item.model
+        val download = model?.let { state.modelDownloads[it.id] }
+        val active = download != null && download.phase in ACTIVE_DOWNLOAD_PHASES
+        val complete = model != null && item.bytes >= model.sizeBytes
+        Surface(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(model?.name ?: item.fileName, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (complete) "${formatBytes(item.bytes)} downloaded in full, but never checked and added. Finish does that without downloading again."
+                    else if (model != null) "${formatBytes(item.bytes)} of ${formatBytes(model.sizeBytes)} downloaded"
+                    else "${formatBytes(item.bytes)} downloaded. Mochu no longer knows where it came from, so it can only be deleted.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (active) {
+                    LinearProgressIndicator(progress = { download!!.progress }, modifier = Modifier.fillMaxWidth())
+                    download!!.message?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (active) {
+                        OutlinedButton(onClick = { onCancel(model!!.id) }) { Text("Cancel and delete") }
+                    } else {
+                        if (model != null) Button(onClick = { onDownload(model.id) }) { Text(if (complete) "Finish" else "Continue") }
+                        DangerOutlinedButton("Delete") { pending = item }
+                    }
+                }
+            }
+        }
+    }
+    pending?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Delete this unfinished download?") },
+            text = { Text("${item.model?.name ?: item.fileName}: this frees ${formatBytes(item.bytes)}. Downloading it again starts from the beginning.") },
+            confirmButton = {
+                DangerButton("Delete") {
+                    val model = item.model
+                    if (model != null) onCancel(model.id) else File(downloadedModelsDir(context), "${item.fileName}.part").delete()
+                    changes++
+                    pending = null
+                }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } }
         )
     }
 }

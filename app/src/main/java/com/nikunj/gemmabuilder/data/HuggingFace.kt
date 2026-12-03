@@ -53,7 +53,20 @@ suspend fun searchHuggingFace(query: String): List<HfRepo> = withContext(Dispatc
     }
 }
 
-/** The GGUF model files in [repo] (vision projectors left out), smallest first. */
+/** A separate MTP drafter (Gemma 4 ships "mtp-….gguf"): not a model of its own, and Mochu doesn't load them yet. */
+fun isDrafterFile(path: String): Boolean = path.substringAfterLast('/').startsWith("mtp-", ignoreCase = true)
+
+/**
+ * The name a downloaded file is kept under. Repositories ending in "-MTP-GGUF" (Unsloth's) give their files the same
+ * names as the ones without MTP, so "-MTP" is added to tell them apart.
+ */
+fun hfLocalName(repo: String, path: String): String {
+    val name = path.substringAfterLast('/')
+    if (!repo.endsWith("-MTP-GGUF", ignoreCase = true) || name.contains("mtp", ignoreCase = true)) return name
+    return "${name.substringBeforeLast('.')}-MTP.${name.substringAfterLast('.')}"
+}
+
+/** The GGUF model files in [repo] (vision projectors and drafters left out), smallest first. */
 suspend fun huggingFaceFiles(repo: String): List<HfFile> = withContext(Dispatchers.IO) {
     val array = JSONArray(getJson("$HF/api/models/$repo/tree/main?recursive=true"))
     (0 until array.length()).mapNotNull { i ->
@@ -61,7 +74,7 @@ suspend fun huggingFaceFiles(repo: String): List<HfFile> = withContext(Dispatche
         val path = o.optString("path")
         // Split models (name-00001-of-00003.gguf) need every part, so they are left out.
         if (Regex("""-\d{5}-of-\d{5}\.gguf$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) return@mapNotNull null
-        if (o.optString("type") != "file" || !path.lowercase(Locale.US).endsWith(".gguf") || "mmproj" in path.lowercase(Locale.US)) return@mapNotNull null
+        if (o.optString("type") != "file" || !path.lowercase(Locale.US).endsWith(".gguf") || "mmproj" in path.lowercase(Locale.US) || isDrafterFile(path)) return@mapNotNull null
         val lfs = o.optJSONObject("lfs")
         val sha = lfs?.optString("oid").orEmpty()
         if (sha.length != 64) return@mapNotNull null
@@ -89,11 +102,17 @@ object HfDownloads {
         return id
     }
 
+    /** The chosen file saved under [fileName], if there is one. */
+    fun findByFileName(context: Context, fileName: String): CatalogModel? {
+        val all = JSONObject(prefs(context).getString("hfDownloads", "{}") ?: "{}")
+        return all.keys().asSequence().mapNotNull { find(context, it) }.firstOrNull { it.fileName == fileName }
+    }
+
     /** The catalog-style entry the download service uses, or null if [id] isn't a chosen file. */
     fun find(context: Context, id: String): CatalogModel? {
         val o = JSONObject(prefs(context).getString("hfDownloads", "{}") ?: "{}").optJSONObject(id) ?: return null
         val path = o.getString("path")
-        val name = path.substringAfterLast('/')
+        val name = hfLocalName(o.getString("repo"), path)
         return CatalogModel(
             id = id,
             name = name.substringBeforeLast('.'),

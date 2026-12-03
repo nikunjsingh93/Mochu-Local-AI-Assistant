@@ -171,6 +171,22 @@ val MODEL_CATALOG = listOf(
         summary = "Newer Qwen with thinking. Strong at reasoning and code; runs on the CPU."
     ),
     CatalogModel(
+        id = "qwen3.5-4b-mtp-gguf",
+        name = "Qwen3.5 4B MTP",
+        engine = "GGUF",
+        repo = "unsloth/Qwen3.5-4B-MTP-GGUF",
+        revision = "86835bf9949e4d14d6860f7910b1340ad4f271a9",
+        // The repo gives this file the same name as the one without MTP.
+        fileName = "Qwen3.5-4B-MTP-Q4_0.gguf",
+        sourceFileName = "Qwen3.5-4B-Q4_0.gguf",
+        maxContext = 131072, kvBytesPerToken = 32_768L,
+        visionId = "qwen3.5-4b-gguf-vision",
+        sizeBytes = 2_669_209_920,
+        sha256 = "14e6ef39302330c63c2c1a1ab548c7f6f1b7e36b3150ca8b42cab7193b0c3669",
+        minRamGb = 8,
+        summary = "Qwen3.5 4B with built-in guessing (MTP): the model checks the guesses itself, so replies come sooner when they are right, most on code and rewrites. CPU only."
+    ),
+    CatalogModel(
         id = "bonsai-8b-gguf",
         name = "Bonsai 8B (1-bit)",
         engine = "GGUF",
@@ -260,6 +276,10 @@ fun visionFileFor(context: Context, modelFileName: String): java.io.File? {
     return downloadedModelFile(context, vision).takeIf { it.exists() }
 }
 
+/** Whether another model that [wanted] says is kept uses the same photo-support file as [model]. */
+fun sharesVisionFile(model: CatalogModel, wanted: (CatalogModel) -> Boolean): Boolean =
+    model.visionId != null && MODEL_CATALOG.any { it.id != model.id && it.visionId == model.visionId && wanted(it) }
+
 /** Whether this GGUF model can see photos once its projector is downloaded. */
 fun hasVisionSupport(modelFileName: String): Boolean = MODEL_CATALOG.any { it.fileName == modelFileName && it.visionId != null }
 
@@ -297,6 +317,19 @@ fun freeBytesForDownloads(context: Context): Long {
 /** Bytes already downloaded into the .part file, which a new download resumes from. */
 fun partialBytes(context: Context, model: CatalogModel): Long =
     partialModelFile(context, model).takeIf { it.exists() }?.length() ?: 0L
+
+/** A download that stopped before it finished: its .part file, and the model it belongs to when that's still known. */
+class UnfinishedDownload(val fileName: String, val bytes: Long, val model: CatalogModel?)
+
+/** The part files among [files] (name to size), biggest first. */
+fun unfinishedDownloads(files: List<Pair<String, Long>>, modelFor: (String) -> CatalogModel?): List<UnfinishedDownload> =
+    files.filter { it.first.endsWith(".part") }
+        .map { (name, size) -> name.removeSuffix(".part").let { UnfinishedDownload(it, size, modelFor(it)) } }
+        .sortedByDescending { it.bytes }
+
+fun unfinishedDownloads(context: Context): List<UnfinishedDownload> = unfinishedDownloads(
+    downloadedModelsDir(context).listFiles().orEmpty().filter { it.isFile }.map { it.name to it.length() }
+) { fileName -> MODEL_CATALOG.firstOrNull { it.fileName == fileName } ?: HfDownloads.findByFileName(context, fileName) }
 
 /**
  * Pre-release test builds queued downloads with DownloadManager; cancel any that are left so they
