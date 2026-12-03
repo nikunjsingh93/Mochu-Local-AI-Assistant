@@ -126,7 +126,7 @@ fun modelDisplayName(fileName: String): String {
     return if (isModelFileName(fileName)) "$base · ${modelFormatLabel(fileName)}" else base
 }
 
-/** [modelDisplayName] without the kind, for places that show it as a [FormatBadge]. */
+/** [modelDisplayName] without the kind, for the chat header (the Models list shows the kind). */
 private fun modelBaseName(fileName: String): String =
     MODEL_CATALOG.firstOrNull { it.fileName == fileName }?.name
         ?: fileName.takeUnless { isModelFileName(it) }
@@ -314,7 +314,6 @@ private fun ModelChip(state: BuilderUiState, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            if (state.modelReady && isModelFileName(state.modelName)) FormatBadge(state.modelName, Modifier.padding(start = 6.dp))
             backend?.let {
                 Text(
                     " · $it",
