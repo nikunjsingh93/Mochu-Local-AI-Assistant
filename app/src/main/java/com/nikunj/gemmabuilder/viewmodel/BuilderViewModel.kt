@@ -1019,7 +1019,8 @@ class BuilderViewModel : ViewModel() {
                 val newEngine = LlamaCppEngine(context.applicationContext, file.absolutePath, maxNumTokens, visionFileFor(context, localName)?.absolutePath)
                 newEngine.load()
                 engine = newEngine
-                (if (newEngine.sharedWith > 0) "${newEngine.sharedWith + 1} devices" else "llama.cpp CPU") to " (${newEngine.description})"
+                activeTokenWindow = newEngine.windowTokens
+                (if (newEngine.sharedWith > 0) "${newEngine.sharedWith + 1} devices" else newEngine.processor) to " (${newEngine.description})"
             } else {
                 val newEngine = LiteRtGemmaEngine(
                     context = context.applicationContext,
@@ -1049,8 +1050,8 @@ class BuilderViewModel : ViewModel() {
                     multimodalBackendReady = multimodalEngine?.isReady() == true,
                     activeRoutingMode = "text",
                     status = "${localName} loaded on $backendLabel$note$windowNote. Sending message...",
-                    contextWindowTokens = maxNumTokens,
-                    contextUsedTokens = estimatedHistoryTokens().coerceAtMost(maxNumTokens)
+                    contextWindowTokens = activeTokenWindow,
+                    contextUsedTokens = estimatedHistoryTokens().coerceAtMost(activeTokenWindow)
                 )
             } else {
                 it.copy(

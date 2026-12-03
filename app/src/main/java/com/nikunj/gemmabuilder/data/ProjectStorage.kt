@@ -340,8 +340,12 @@ fun saveKvCacheType(context: Context, type: KvCacheType) {
 enum class GpuMode(val label: String) {
     OFF("Off"),
     AUTO("Auto"),
-    VULKAN("Vulkan (experimental)")
+    VULKAN("Vulkan (experimental)"),
+    HEXAGON("Hexagon NPU (experimental)")
 }
+
+/** Hexagon is offered only in builds that carry its libraries (see app/build.gradle.kts). */
+fun hexagonAvailable(context: Context): Boolean = java.io.File(context.applicationInfo.nativeLibraryDir, "libggml-hexagon.so").exists()
 
 fun savedGpuMode(context: Context): GpuMode {
     val name = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("gpuMode", null)

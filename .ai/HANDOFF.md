@@ -1,5 +1,16 @@
 # Development Handoff
 
+## 2026-12-02 (late): Hexagon test build (NOT committed, no model run on the DSP from the app yet)
+
+- `GpuMode.HEXAGON` (native `gpu_mode` 3), shown only when `libggml-hexagon.so` is in the build. Libraries go in the gitignored `hexagon-libs/arm64-v8a/` (`libggml-hexagon.so`, `libggml-htp-v73/75/79/81/85.so` from the docker build of the same llama.cpp submodule); with that folder present gradle extracts native libs and does not strip the htp files, without it the build is unchanged.
+- Guards: model file at most 2.7 GB and 35% of RAM, context capped at 8K, F16 KV, no saved system-prompt cache, vision stays on CPU, CPU reload if the NPU load or context fails (a native abort or a kernel panic cannot be caught). Never run an oversize model on the DSP.
+- **LFM3 1.7B Q4_0 run on the NPU from the app (S26): works, no crash or reboot.** All layers on HTP0, only HTP compute buffers. Short poem prompt in a new chat: NPU 56.4 and 56.3 tok/s, first token 0.29 s; Off (CPU) 45.5 tok/s, first token 0.10 s. Load time and long prompts not measured in the app; answer quality only eyeballed (one NPU reply added an odd "[1] No external sources needed" line).
+- Fixed during the run: the header said "llama.cpp CPU" and the context meter used the requested window; `LlamaCppEngine.processor` / `windowTokens` now drive both (shows NPU and 8.2K).
+- **Qwen3.5-4B Q4_0 (2.58 GB) on the NPU from the app (S26): works, no crash or reboot.** All 33 layers on HTP0 (weights 2501 MiB on HTP0 plus 497 MiB HTP0-HOST, KV 256, compute 500), 8K context. Same short poem prompt, new chat, one run each: **NPU 22.5 tok/s, first token 0.80 s, 27.2 s total; CPU 13.5 tok/s, first token 5.60 s, 47.8 s total** (CPU ran with its 16K context; totals also depend on how long the model thought).
+- Header now reads just "CPU" / "GPU" / "NPU" after the model name (seen on the S26 for NPU and CPU). Unit tests and release APK pass; this build is installed on the S26, GPU setting left on Off, active model Qwen3.5-4B.
+- Not done: long prompts and load time on the NPU in the app, other Snapdragon generations, how releases get the Hexagon libraries.
+- **Testing with two phones:** a Pixel 8 Pro can also show up on wireless adb; select the S26 by `model:SM_S948U1`, never "the first device", and check Mochu is in front before every `adb shell input`.
+
 ## 2026-12-02 (night): GPU setting (OpenCL) and format badges added, Hexagon DSP measured (not integrated)
 
 - **Hexagon app access: CONFIRMED on the S26** (temporary probe, removed again): from the installed Mochu app, an unsigned DSP session opened on HTP0 (v81) and a 64-element add returned the right result. What it needed: manifest `uses-native-library libcdsprpc.so`; `libggml-hexagon.so` plus `libggml-htp-v81.so` in `jniLibs`; `jniLibs.useLegacyPackaging = true` and `keepDebugSymbols` for the htp file (the DSP reads it as a real, unstripped file); `ADSP_LIBRARY_PATH` = the native library dir. The docker build has `GGML_BACKEND_DL=OFF`, so register with `dlsym(..., "ggml_backend_hexagon_reg")` or rebuild with it ON. Not yet tried: loading a model on the DSP from the app. Real integration also needs all `htp-v*` libs, a model-size limit, and a way to produce the libs for releases.

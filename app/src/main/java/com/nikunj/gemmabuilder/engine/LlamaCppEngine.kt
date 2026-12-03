@@ -94,6 +94,13 @@ class LlamaCppEngine(
     var sharedWith = 0
         private set
 
+    /** The context window the model actually got, which can be smaller than asked (model limit, or 8K on the NPU). */
+    val windowTokens: Int get() = contextSize
+
+    /** Where the loaded model runs: "CPU", "GPU" or "NPU". */
+    var processor = "CPU"
+        private set
+
     /**
      * Text the next reply starts from, as if the model had written it (after a device dropped out
      * mid-reply, the reply continues from where it stopped). Used once.
@@ -140,8 +147,9 @@ class LlamaCppEngine(
         sharedWith = devices
         handle = loaded
         contextSize = LlamaCppNative.nativeContextSize(loaded)
-        // Remember the real context memory so the Models page can estimate other window sizes.
-        LlamaCppNative.nativeKvBytes(loaded).takeIf { it.size == 2 && it[0] > 0 }?.let { (perToken, fixed) ->
+        // Remember the real context memory so the Models page can estimate other window sizes. Not on the NPU, which
+        // keeps its context in F16 whatever the setting says.
+        LlamaCppNative.nativeKvBytes(loaded).takeIf { it.size == 2 && it[0] > 0 && !LlamaCppNative.nativeGpuNote().startsWith("NPU") }?.let { (perToken, fixed) ->
             val perTokenF16 = (perToken / kvType.ratio).toLong()
             saveMeasuredKv(context, java.io.File(modelPath).name, perTokenF16, fixed)
         }
@@ -151,6 +159,11 @@ class LlamaCppEngine(
         }
         val cpuLabel = variant.removePrefix("libggml-cpu-").removeSuffix(".so")
         val gpuNote = LlamaCppNative.nativeGpuNote()
+        processor = when {
+            gpuNote.startsWith("NPU") -> "NPU"
+            gpuNote.startsWith("GPU:") -> "GPU"
+            else -> "CPU"
+        }
         description = "${LlamaCppNative.nativeDescribe(loaded)} · $cpuLabel" +
             (if (gpuNote.isNotEmpty()) " · $gpuNote" else "") +
             if (devices > 0) " · ${devices + 1} devices (${LlamaCppNative.nativeClusterNote()})" else ""

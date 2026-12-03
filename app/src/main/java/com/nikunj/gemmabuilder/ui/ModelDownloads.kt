@@ -544,16 +544,19 @@ private fun KvCacheChoice(current: KvCacheType, onChange: (KvCacheType) -> Unit)
 /** GPU use for GGUF models. */
 @Composable
 private fun GpuChoice(current: GpuMode, onChange: (GpuMode) -> Unit) {
+    val context = LocalContext.current
+    val hexagon = remember { hexagonAvailable(context) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("GPU for GGUF models", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            GpuMode.entries.forEach { mode ->
+            GpuMode.entries.filter { it != GpuMode.HEXAGON || hexagon }.forEach { mode ->
                 FilterChip(selected = mode == current, onClick = { onChange(mode) }, label = { Text(mode.label) })
             }
         }
         Text(
             "Off keeps everything on the CPU, which is best for short chats. Auto uses the GPU on Snapdragon phones (OpenCL): it can read very long prompts faster, " +
-                "but short chats start slower and replies are not faster. Vulkan is for other phones and is untested. Models too big for memory always use the CPU. If the GPU can't start, the CPU is used.",
+                "but short chats start slower and replies are not faster. Vulkan is for other phones and is untested. Models too big for memory always use the CPU. If the GPU can't start, the CPU is used." +
+                if (hexagon) " Hexagon uses the Snapdragon NPU for models up to about 2.5 GB, with an 8K context; it is experimental." else "",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

@@ -404,6 +404,37 @@ std::string plan_cluster(const char *model_path, ClusterPlan &plan) {
 
 std::string g_last_cluster_note;
 std::string g_gpu_note;
+std::string g_native_lib_dir;
+
+constexpr uintmax_t HEXAGON_MAX_MODEL_BYTES = 2'700'000'000;
+constexpr uint32_t HEXAGON_MAX_CONTEXT = 8192;
+
+// The Snapdragon NPU, if this build carries its libraries (see app/build.gradle.kts) and the DSP starts; else null.
+// The library is built without ggml's dynamic-backend entry point, so it is registered by its own function.
+ggml_backend_dev_t hexagon_device() {
+    static ggml_backend_dev_t device = nullptr;
+    if (device) return device;
+    static ggml_backend_reg_t reg = nullptr;
+    if (!reg) {
+        void *lib = dlopen("libggml-hexagon.so", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) {
+            LOGw("No Hexagon library: %s", dlerror());
+            return nullptr;
+        }
+        auto reg_fn = reinterpret_cast<ggml_backend_reg_t (*)()>(dlsym(lib, "ggml_backend_hexagon_reg"));
+        if (!reg_fn) return nullptr;
+        setenv("ADSP_LIBRARY_PATH", g_native_lib_dir.c_str(), 1);
+        reg = reg_fn();
+        if (reg) ggml_backend_register(reg);
+    }
+    if (!reg || ggml_backend_reg_dev_count(reg) == 0) return nullptr;
+    ggml_backend_dev_t dev = ggml_backend_reg_dev_get(reg, 0);
+    ggml_backend_t session = ggml_backend_dev_init(dev, nullptr);
+    if (!session) return nullptr;
+    ggml_backend_free(session);
+    device = dev;
+    return device;
+}
 
 /** A function from Mochu's patched RPC backend (see CMakeLists.txt), or null before it's loaded. */
 void *rpc_symbol(const char *name) {
@@ -521,6 +552,7 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeInitBackends(JNIEnv *env, jobj
     // ggml's default abort text goes to stderr, which Android drops; keep it in logcat.
     ggml_set_abort_callback([](const char *message) { __android_log_print(ANDROID_LOG_FATAL, "ondevice-llama", "ggml abort: %s", message); });
     const char *dir = env->GetStringUTFChars(jnative_lib_dir, nullptr);
+    g_native_lib_dir = dir;
     const std::string variant = load_best_cpu_backend(dir);
     env->ReleaseStringUTFChars(jnative_lib_dir, dir);
     llama_backend_init();
@@ -538,6 +570,7 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
     model_params.devices = no_devices;
     ClusterPlan plan;
     bool has_cluster = false;
+    bool hexagon = false;
     g_last_cluster_note.clear();
     {
         bool want;
@@ -577,7 +610,25 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
         // GPU acceleration (Settings): 0 off, 1 auto (OpenCL, Adreno), 2 Vulkan (experimental). Anything that goes wrong
         // (library missing, no such device, a model that must stream from storage) leaves the CPU path untouched.
         g_gpu_note.clear();
-        if (gpu_mode != 0 && !has_cluster) {
+        if (gpu_mode == 3 && !has_cluster) {
+            // Hexagon NPU (experimental). Loading a model bigger than the DSP can map most likely rebooted the S26, so
+            // the size is checked first and anything doubtful stays on the CPU.
+            ggml_backend_dev_t npu = nullptr;
+            if (size_error || file_bytes > HEXAGON_MAX_MODEL_BYTES || (double) file_bytes > 0.35 * ram_bytes) {
+                g_gpu_note = "Hexagon skipped: model is too big for the NPU, using CPU";
+            } else if (!(npu = hexagon_device())) {
+                g_gpu_note = "Hexagon not available, using CPU";
+            } else {
+                static ggml_backend_dev_t npu_devices[2];
+                npu_devices[0] = npu;
+                npu_devices[1] = nullptr;
+                model_params.devices = npu_devices;
+                model_params.n_gpu_layers = 999;
+                hexagon = true;
+                g_gpu_note = "NPU: Hexagon";
+            }
+            LOGi("%s", g_gpu_note.c_str());
+        } else if (gpu_mode != 0 && !has_cluster) {
             if (!size_error && (double) file_bytes > 0.5 * ram_bytes) {
                 g_gpu_note = "GPU skipped: model is too big for the GPU path";
             } else {
@@ -606,9 +657,15 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
     }
     llama_model *model = llama_model_load_from_file(path, model_params);
     env->ReleaseStringUTFChars(jmodel_path, path);
+    // If the NPU can't take the model, load it again on the CPU.
+    auto cpu_instead = [&]() -> jlong {
+        const jlong handle = Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(env, nullptr, jmodel_path, n_ctx, n_threads, kv_type, 0);
+        g_gpu_note = "Hexagon could not run this model, using CPU";
+        return handle;
+    };
     if (!model) {
         LOGe("Could not load model.");
-        return 0;
+        return hexagon ? cpu_instead() : 0;
     }
 
     llama_context_params ctx_params = llama_context_default_params();
@@ -620,9 +677,12 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
     ctx_params.n_threads_batch = n_threads;
     // With other devices, don't copy their weights back here to read prompts: that crosses Wi-Fi.
     if (has_cluster) ctx_params.op_offload = false;
-    if (kv_type == 1 || kv_type == 2) {
+    // The DSP maps only a few GB: keep the context short and in F16 there.
+    if (hexagon) ctx_params.n_ctx = std::min<uint32_t>(ctx_params.n_ctx, HEXAGON_MAX_CONTEXT);
+    const int used_kv_type = hexagon ? 0 : kv_type;
+    if (used_kv_type == 1 || used_kv_type == 2) {
         // A quantized V cache needs flash attention.
-        const ggml_type type = kv_type == 1 ? GGML_TYPE_Q8_0 : GGML_TYPE_Q4_0;
+        const ggml_type type = used_kv_type == 1 ? GGML_TYPE_Q8_0 : GGML_TYPE_Q4_0;
         ctx_params.type_k = type;
         ctx_params.type_v = type;
         ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
@@ -632,15 +692,16 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
     if (!ctx) {
         LOGe("Could not create context (n_ctx=%d).", ctx_params.n_ctx);
         llama_model_free(model);
-        return 0;
+        return hexagon ? cpu_instead() : 0;
     }
 
     auto *s = new Session();
     s->model = model;
     s->ctx = ctx;
-    // With other devices holding layers, a saved cache here would not cover their part.
-    if (!has_cluster) s->cache_base = model_path;
-    s->kv_type = kv_type;
+    // With other devices holding layers, a saved cache here would not cover their part. The NPU's saved caches are
+    // not tested, so none are used there.
+    if (!has_cluster && !hexagon) s->cache_base = model_path;
+    s->kv_type = used_kv_type;
     const unsigned ctx_cells = llama_n_ctx(ctx);
     for (const auto &[mib, cells] : g_kv_lines) {
         const auto bytes = static_cast<long long>(mib * 1024.0 * 1024.0);

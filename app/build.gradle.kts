@@ -16,6 +16,8 @@ val keystoreProperties = Properties().apply {
 val hasReleaseKey = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
     .all { !keystoreProperties.getProperty(it).isNullOrBlank() }
 
+val hexagonLibs = rootProject.file("hexagon-libs")
+
 android {
     namespace = "com.nikunj.gemmabuilder"
     compileSdk = 36
@@ -90,6 +92,18 @@ android {
     packaging {
         // The OpenCL link stub (see src/main/cpp/CMakeLists.txt) must not ship: the phone's own libOpenCL.so is the driver.
         jniLibs.excludes += "**/libOpenCL.so"
+        if (hexagonLibs.isDirectory) {
+            // The Snapdragon DSP reads its library as a real file, so native libraries are extracted on install,
+            // and it must not be stripped.
+            jniLibs.useLegacyPackaging = true
+            jniLibs.keepDebugSymbols += "**/libggml-htp-*.so"
+        }
+    }
+
+    // Experimental Hexagon (Snapdragon NPU) support: built separately with Qualcomm's toolchain (see .ai/HANDOFF.md)
+    // and placed in hexagon-libs/arm64-v8a/. Without that folder the app is built exactly as before.
+    if (hexagonLibs.isDirectory) {
+        sourceSets.getByName("main").jniLibs.srcDir(hexagonLibs)
     }
 
     compileOptions {
