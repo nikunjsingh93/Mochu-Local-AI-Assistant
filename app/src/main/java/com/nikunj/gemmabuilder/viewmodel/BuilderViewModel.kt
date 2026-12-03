@@ -111,6 +111,7 @@ class BuilderViewModel : ViewModel() {
                 thinkingEnabled = savedThinkingEnabled(context),
                 thinkingLevel = savedThinkingLevel(context),
                 kvCacheType = savedKvCacheType(context),
+                gpuMode = savedGpuMode(context),
                 memories = loadMemories(context),
                 memoryEnabled = savedMemoryEnabled(context),
                 webSearchEnabled = savedWebSearchEnabled(context),
@@ -408,6 +409,18 @@ class BuilderViewModel : ViewModel() {
             if (reload) it.copy(kvCacheType = type, gemmaLoaded = false, engineLabel = "Not loaded", contextWindowTokens = null, contextUsedTokens = null,
                 status = "KV cache updated. Send a message to reload the model.")
             else it.copy(kvCacheType = type)
+        }
+    }
+
+    /** GPU use for GGUF models; a loaded GGUF model reloads on the next message. */
+    fun setGpuMode(context: Context, mode: GpuMode) {
+        if (mode == uiState.value.gpuMode) return
+        saveGpuMode(context, mode)
+        val reload = uiState.value.gemmaLoaded && isGgufModel(savedModelName(context))
+        _uiState.update {
+            if (reload) it.copy(gpuMode = mode, gemmaLoaded = false, engineLabel = "Not loaded", contextWindowTokens = null, contextUsedTokens = null,
+                status = "GPU setting updated. Send a message to reload the model.")
+            else it.copy(gpuMode = mode)
         }
     }
 

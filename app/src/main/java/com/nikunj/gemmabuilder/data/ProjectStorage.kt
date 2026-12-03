@@ -336,6 +336,22 @@ fun saveKvCacheType(context: Context, type: KvCacheType) {
     context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putString("kvCacheType", type.name).apply()
 }
 
+/** GPU use for GGUF models. Auto = OpenCL where the phone has it (Snapdragon/Adreno); Vulkan is a manual, experimental choice. */
+enum class GpuMode(val label: String) {
+    OFF("Off"),
+    AUTO("Auto"),
+    VULKAN("Vulkan (experimental)")
+}
+
+fun savedGpuMode(context: Context): GpuMode {
+    val name = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getString("gpuMode", null)
+    return GpuMode.entries.firstOrNull { it.name == name } ?: GpuMode.OFF
+}
+
+fun saveGpuMode(context: Context, mode: GpuMode) {
+    context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putString("gpuMode", mode.name).apply()
+}
+
 /** What llama.cpp reported for a model's context memory: bytes per token (at F16) and a fixed part. */
 fun saveMeasuredKv(context: Context, modelFileName: String, perTokenF16: Long, fixedBytes: Long) {
     context.getSharedPreferences("kv_sizes", Context.MODE_PRIVATE).edit()

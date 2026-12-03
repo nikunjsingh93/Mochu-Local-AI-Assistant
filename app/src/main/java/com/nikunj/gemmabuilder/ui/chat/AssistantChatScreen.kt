@@ -121,12 +121,18 @@ import androidx.compose.ui.unit.dp
 
 /** Name shown for the selected model, e.g. "Gemma 4 E2B" for gemma-4-E2B-it.litertlm. */
 fun modelDisplayName(fileName: String): String {
-    val base = MODEL_CATALOG.firstOrNull { it.fileName == fileName }?.name ?: fileName.takeUnless { it.contains('.') && it.substringAfterLast('.') in setOf("gguf", "litertlm", "task") }
-        ?: fileName.substringBeforeLast('.').ifBlank { "No model" }
+    val base = modelBaseName(fileName)
     // A model file also says which kind it is; remote model names have no file extension.
-    val isFile = fileName.substringAfterLast('.', "") in setOf("gguf", "litertlm", "task")
-    return if (isFile) "$base · ${modelFormatLabel(fileName)}" else base
+    return if (isModelFileName(fileName)) "$base · ${modelFormatLabel(fileName)}" else base
 }
+
+/** [modelDisplayName] without the kind, for places that show it as a [FormatBadge]. */
+private fun modelBaseName(fileName: String): String =
+    MODEL_CATALOG.firstOrNull { it.fileName == fileName }?.name
+        ?: fileName.takeUnless { isModelFileName(it) }
+        ?: fileName.substringBeforeLast('.').ifBlank { "No model" }
+
+private fun isModelFileName(fileName: String): Boolean = fileName.substringAfterLast('.', "") in setOf("gguf", "litertlm", "task")
 
 /** The Chat space: a general assistant conversation. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -302,11 +308,13 @@ private fun ModelChip(state: BuilderUiState, onClick: () -> Unit) {
             )
             Spacer(Modifier.size(8.dp))
             Text(
-                if (state.modelReady) modelDisplayName(state.modelName) else "Choose a model",
+                if (state.modelReady) modelBaseName(state.modelName) else "Choose a model",
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
+            if (state.modelReady && isModelFileName(state.modelName)) FormatBadge(state.modelName, Modifier.padding(start = 6.dp))
             backend?.let {
                 Text(
                     " · $it",

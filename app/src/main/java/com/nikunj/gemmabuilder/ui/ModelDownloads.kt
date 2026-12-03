@@ -81,6 +81,7 @@ fun ModelDownloadsScreen(
     onImportFile: () -> Unit,
     onContextChange: (String, Int) -> Unit,
     onKvCacheTypeChange: (KvCacheType) -> Unit,
+    onGpuModeChange: (GpuMode) -> Unit,
     onImageSettingsChange: (String, ImageOptions) -> Unit,
     onUseRemote: (RemoteModelConfig) -> Unit,
     onUseImported: (String) -> Unit,
@@ -173,6 +174,7 @@ fun ModelDownloadsScreen(
                                 ApiServerSetting()
                                 RemoteModelSetting(state.remoteModel, state.isBusy, onUseRemote, onStopRemote)
                                 CombineDevicesSetting()
+                                GpuChoice(state.gpuMode, onGpuModeChange)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -427,11 +429,7 @@ private fun ModelCard(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (model.isImage) model.name else "${model.name} · ${modelFormatLabel(model.fileName)}",
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
+                ModelTitle(model.name, model.fileName.takeUnless { model.isImage }, Modifier.weight(1f).padding(end = 8.dp))
                 Text(
                     formatBytes(model.sizeBytes),
                     style = MaterialTheme.typography.labelMedium,
@@ -537,6 +535,25 @@ private fun KvCacheChoice(current: KvCacheType, onChange: (KvCacheType) -> Unit)
         }
         Text(
             "How a GGUF model stores the chat it is reading. Q8_0 takes about half the memory of F16 with almost no change in answers, so longer chats fit.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** GPU use for GGUF models. */
+@Composable
+private fun GpuChoice(current: GpuMode, onChange: (GpuMode) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("GPU for GGUF models", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            GpuMode.entries.forEach { mode ->
+                FilterChip(selected = mode == current, onClick = { onChange(mode) }, label = { Text(mode.label) })
+            }
+        }
+        Text(
+            "Off keeps everything on the CPU, which is best for short chats. Auto uses the GPU on Snapdragon phones (OpenCL): it can read very long prompts faster, " +
+                "but short chats start slower and replies are not faster. Vulkan is for other phones and is untested. Models too big for memory always use the CPU. If the GPU can't start, the CPU is used.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -801,6 +818,34 @@ private fun RemoteModelSetting(
     }
 }
 
+/** The model file's kind (GGUF or LiteRT) as a small outlined pill, shown after its name. */
+@Composable
+fun FormatBadge(fileName: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = androidx.compose.ui.graphics.Color.Transparent,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+    ) {
+        Text(
+            modelFormatLabel(fileName),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/** A model's name followed by its format badge; a long name wraps and leaves room for the badge. */
+@Composable
+private fun ModelTitle(name: String, fileName: String?, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false))
+        fileName?.let { FormatBadge(it) }
+    }
+}
+
 /** Small pills for what a model can do: photos, thinking, coding, image creation. */
 @Composable
 fun CapabilityBadges(caps: List<ModelCapability>) {
@@ -856,7 +901,7 @@ private fun ImportedModelCard(
                     Text("In use", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
                 }
             }
-            Text("${name.substringBeforeLast('.')} · ${modelFormatLabel(name)}", fontWeight = FontWeight.Bold)
+            ModelTitle(name.substringBeforeLast('.'), name)
             Text(
                 "Imported ${if (isGgufModel(name)) "GGUF · runs on CPU" else "LiteRT · runs on GPU"}",
                 style = MaterialTheme.typography.labelSmall,

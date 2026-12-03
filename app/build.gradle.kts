@@ -87,6 +87,11 @@ android {
         compose = true
     }
 
+    packaging {
+        // The OpenCL link stub (see src/main/cpp/CMakeLists.txt) must not ship: the phone's own libOpenCL.so is the driver.
+        jniLibs.excludes += "**/libOpenCL.so"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

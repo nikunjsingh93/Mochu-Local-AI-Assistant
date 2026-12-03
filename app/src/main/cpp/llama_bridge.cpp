@@ -403,6 +403,7 @@ std::string plan_cluster(const char *model_path, ClusterPlan &plan) {
 }
 
 std::string g_last_cluster_note;
+std::string g_gpu_note;
 
 /** A function from Mochu's patched RPC backend (see CMakeLists.txt), or null before it's loaded. */
 void *rpc_symbol(const char *name) {
@@ -480,6 +481,12 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSetCluster(JNIEnv *env, jobjec
     if (w) env->ReleaseFloatArrayElements(jweights, w, JNI_ABORT);
 }
 
+/** What the last load did about GPU acceleration ("GPU: Adreno (TM) 840", "GPU not available ...", or "" when off). */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeGpuNote(JNIEnv *env, jobject) {
+    return env->NewStringUTF(g_gpu_note.c_str());
+}
+
 /** "12 of 24 layers here, 12 on 1 device", after a load that used other devices; else "". */
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeClusterNote(JNIEnv *env, jobject) {
@@ -522,7 +529,7 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeInitBackends(JNIEnv *env, jobj
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jstring jmodel_path, jint n_ctx, jint n_threads, jint kv_type) {
+Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jstring jmodel_path, jint n_ctx, jint n_threads, jint kv_type, jint gpu_mode) {
     const char *path = env->GetStringUTFChars(jmodel_path, nullptr);
     llama_model_params model_params = llama_model_default_params();
     // No other devices unless the cluster below sets them: once a device has been registered,
@@ -566,6 +573,35 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
             setenv("LLAMA_MOE_PREFETCH", "2", 1);
         } else {
             unsetenv("LLAMA_MOE_PREFETCH");
+        }
+        // GPU acceleration (Settings): 0 off, 1 auto (OpenCL, Adreno), 2 Vulkan (experimental). Anything that goes wrong
+        // (library missing, no such device, a model that must stream from storage) leaves the CPU path untouched.
+        g_gpu_note.clear();
+        if (gpu_mode != 0 && !has_cluster) {
+            if (!size_error && (double) file_bytes > 0.5 * ram_bytes) {
+                g_gpu_note = "GPU skipped: model is too big for the GPU path";
+            } else {
+                const char *lib = gpu_mode == 2 ? "libggml-vulkan.so" : "libggml-opencl.so";
+                ggml_backend_reg_t reg = ggml_backend_load(lib);
+                ggml_backend_dev_t gpu = nullptr;
+                if (reg) {
+                    for (size_t d = 0; d < ggml_backend_reg_dev_count(reg); ++d) {
+                        ggml_backend_dev_t dev = ggml_backend_reg_dev_get(reg, d);
+                        if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU) { gpu = dev; break; }
+                    }
+                }
+                if (gpu) {
+                    static ggml_backend_dev_t gpu_devices[2];
+                    gpu_devices[0] = gpu;
+                    gpu_devices[1] = nullptr;
+                    model_params.devices = gpu_devices;
+                    model_params.n_gpu_layers = 999;
+                    g_gpu_note = std::string("GPU: ") + ggml_backend_dev_description(gpu);
+                } else {
+                    g_gpu_note = std::string("GPU not available (") + (reg ? "no device" : "backend missing") + "), using CPU";
+                }
+                LOGi("%s", g_gpu_note.c_str());
+            }
         }
     }
     llama_model *model = llama_model_load_from_file(path, model_params);

@@ -368,6 +368,7 @@ fun OnDeviceApp(
                         onImportFile = { modelPicker.launch(arrayOf("*/*")) },
                         onContextChange = { file, tokens -> vm.setModelContextTokens(app, file, tokens) },
                         onKvCacheTypeChange = { vm.setKvCacheType(app, it) },
+                        onGpuModeChange = { vm.setGpuMode(app, it) },
                         onImageSettingsChange = { file, options -> vm.setImageSettings(app, file, options) },
                         onUseRemote = {
                             // Picking a server model goes straight to a new chat with it (not while a reply is running).

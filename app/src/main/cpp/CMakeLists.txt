@@ -18,6 +18,33 @@ set(GGML_OPENMP ON)
 set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
 set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
 
+# GPU backends, loaded at runtime only when the owner picks GPU acceleration in Settings (llama_bridge.cpp); with them
+# off or missing the app runs on the CPU as before. OpenCL: Qualcomm-tuned Adreno kernels (about 2x faster prompt reading
+# on a Snapdragon). The phone's own libOpenCL.so is used at run time (declared in the manifest); to link against it
+# a stub with the same symbol names is generated here and is not packaged.
+set(GGML_OPENCL ON)
+set(OPENCL_STUB_DIR ${CMAKE_BINARY_DIR}/opencl-stub)
+file(MAKE_DIRECTORY ${OPENCL_STUB_DIR})
+file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/opencl/libOpenCL.symbols OPENCL_SYMBOLS)
+set(OPENCL_STUB_C "")
+foreach (SYM ${OPENCL_SYMBOLS})
+    string(APPEND OPENCL_STUB_C "void ${SYM}(void) {}\n")
+endforeach()
+file(WRITE ${OPENCL_STUB_DIR}/stub.c "${OPENCL_STUB_C}")
+set(OPENCL_STUB_TARGET "")
+if (CMAKE_C_COMPILER_TARGET)
+    set(OPENCL_STUB_TARGET --target=${CMAKE_C_COMPILER_TARGET})
+endif()
+execute_process(COMMAND ${CMAKE_C_COMPILER} ${OPENCL_STUB_TARGET} -shared -nostdlib -Wl,-soname,libOpenCL.so
+                        -o ${OPENCL_STUB_DIR}/libOpenCL.so ${OPENCL_STUB_DIR}/stub.c
+                RESULT_VARIABLE OPENCL_STUB_RESULT ERROR_VARIABLE OPENCL_STUB_ERROR)
+if (NOT OPENCL_STUB_RESULT EQUAL 0)
+    message(FATAL_ERROR "Could not build the OpenCL link stub: ${OPENCL_STUB_ERROR}")
+endif()
+set(OpenCL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/opencl CACHE PATH "" FORCE)
+set(OpenCL_LIBRARY ${OPENCL_STUB_DIR}/libOpenCL.so CACHE FILEPATH "" FORCE)
+set(GGML_OPENCL_TARGET_VERSION 300 CACHE STRING "" FORCE)
+
 set(LLAMA_SRC ${CMAKE_CURRENT_LIST_DIR}/llama.cpp)
 # Bonsai (Prism ternary) GGUF files use a tensor type, PTQ1_0 (id 143), that upstream llama.cpp does not have.
 # patches/ptq1_0.patch adds it (type, decoder and an ARM NEON dot product) to the submodule's working tree.

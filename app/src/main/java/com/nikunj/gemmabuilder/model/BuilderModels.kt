@@ -192,6 +192,8 @@ data class BuilderUiState(
     val imageSettings: Map<String, ImageOptions> = emptyMap(),
     /** Number type GGUF models keep their KV cache in. */
     val kvCacheType: KvCacheType = KvCacheType.F16,
+    /** GPU use for GGUF models (off by default). */
+    val gpuMode: GpuMode = GpuMode.OFF,
     /** Steps of the web research running right now, shown live above the streaming reply. */
     val liveActivity: List<ActivityStep> = emptyList(),
     /** Chat composer's "search the web" toggle. */

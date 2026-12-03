@@ -31,7 +31,10 @@ internal object LlamaCppNative {
 
     external fun nativeInitBackends(nativeLibraryDir: String): String
     /** [kvType]: 0 F16, 1 Q8_0. */
-    external fun nativeLoad(modelPath: String, nCtx: Int, nThreads: Int, kvType: Int): Long
+    external fun nativeLoad(modelPath: String, nCtx: Int, nThreads: Int, kvType: Int, gpuMode: Int): Long
+
+    /** What the last load did about the GPU ("GPU: ...", "GPU not available ...", or "" when off). */
+    external fun nativeGpuNote(): String
     /** {bytes per token, fixed bytes} of the KV cache llama.cpp allocated at load. */
     external fun nativeKvBytes(handle: Long): LongArray
     /** Adds [text] to the reply as if the model wrote it (used to end thinking at its budget). */
@@ -126,7 +129,7 @@ class LlamaCppEngine(
         }
         val kvType = savedKvCacheType(context)
         val loaded = try {
-            LlamaCppNative.nativeLoad(modelPath, maxNumTokens, threads, kvType.ordinal)
+            LlamaCppNative.nativeLoad(modelPath, maxNumTokens, threads, kvType.ordinal, savedGpuMode(context).ordinal)
         } finally {
             DeviceCluster.loadFinished()
         }
@@ -147,7 +150,9 @@ class LlamaCppEngine(
             supportsImages = runCatching { LlamaCppNative.nativeLoadVision(loaded, visionPath, threads) }.getOrDefault(false)
         }
         val cpuLabel = variant.removePrefix("libggml-cpu-").removeSuffix(".so")
+        val gpuNote = LlamaCppNative.nativeGpuNote()
         description = "${LlamaCppNative.nativeDescribe(loaded)} · $cpuLabel" +
+            (if (gpuNote.isNotEmpty()) " · $gpuNote" else "") +
             if (devices > 0) " · ${devices + 1} devices (${LlamaCppNative.nativeClusterNote()})" else ""
     }
 
