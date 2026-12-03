@@ -231,14 +231,23 @@ fun OnDeviceRoot() {
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var themeMode by rememberSaveable { mutableStateOf(prefs.getString("themeMode", "system") ?: "system") }
     var dynamicColor by rememberSaveable { mutableStateOf(prefs.getBoolean("dynamicColor", false)) }
+    var colorTheme by rememberSaveable { mutableStateOf(ColorTheme.of(prefs.getString("colorTheme", null)).key) }
     val dark = when (themeMode) {
-        "dark" -> true
+        "dark", "black" -> true
         "light" -> false
         else -> isSystemInDarkTheme()
     }
-    OnDeviceTheme(dark = dark, dynamicColor = dynamicColor) {
+    OnDeviceTheme(dark = dark, dynamicColor = dynamicColor, colorTheme = ColorTheme.of(colorTheme), black = themeMode == "black") {
         OnDeviceApp(
+            colorTheme = colorTheme,
+            onColorThemeChange = { key ->
+                colorTheme = key
+                // Picking a color means wanting to see it, so the wallpaper colors step aside.
+                dynamicColor = false
+                prefs.edit().putString("colorTheme", key).putBoolean("dynamicColor", false).apply()
+            },
             themeMode = themeMode,
+
             onThemeModeChange = { mode ->
                 themeMode = mode
                 prefs.edit().putString("themeMode", mode).apply()

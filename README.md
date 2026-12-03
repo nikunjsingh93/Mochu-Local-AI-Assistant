@@ -51,6 +51,7 @@ Try: *"https://www.amazon.com/dp/… show its current price"*, *"what's the NVDA
 - **Local API server**: let other devices on your Wi-Fi use the phone's model through an OpenAI-compatible API, including **tool calling** (OpenAI `tools` / `tool_calls`, streamed or not) for agents and apps that run their own functions
 - **Home server models**: save multiple OpenAI-compatible APIs in Models, then connect to a saved API and choose a model. Works with Ollama, LM Studio, llama.cpp, vLLM and Unsloth.
 - **Combine devices (experimental)**: run a GGUF model too big for one device across your phones and tablets on the same Wi-Fi. Pair with a 4-digit code; Mochu splits the model by free memory, keeps going if a device briefly drops out, and the local API server can serve the combined model to your laptop. All devices need the same Mochu version
+- **Themes**: System, Light, Dark or pure **AMOLED black**, with seven colors or your wallpaper colors, remembered on each device
 - Everything runs on the phone by default; chats, files and models stay on the device
 
 ## Screenshots
@@ -145,7 +146,7 @@ Upgrading from v1.0.6 or earlier: v1.0.7 and later are signed with a new key, so
 
 Current app version:
 
-- `versionName`: `2.4.8`
+- `versionName`: `2.4.9`
 - `applicationId`: `com.nikunj.mochu`
 
 LiteRT-LM dependency is pinned in app Gradle config. If your environment needs it, you can switch to `latest.release`.

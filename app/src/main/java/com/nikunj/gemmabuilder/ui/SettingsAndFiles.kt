@@ -1,5 +1,9 @@
 package com.nikunj.gemmabuilder
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
@@ -72,11 +76,14 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun SettingsScreen(
     chatFontScale: Float,
     codeFontScale: Float,
     themeMode: String,
     dynamicColor: Boolean,
+    colorTheme: String,
+    onColorThemeChange: (String) -> Unit,
     backendPreference: String,
     speculativeDecodingEnabled: Boolean,
     autoUnloadSeconds: Int,
@@ -200,19 +207,30 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text("Theme")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("system" to "System", "light" to "Light", "dark" to "Dark").forEach { (mode, label) ->
-                            OutlinedButton(
-                                onClick = { onThemeModeChange(mode) },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(if (themeMode == mode) "✓ $label" else label)
-                            }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("system" to "System", "light" to "Light", "dark" to "Dark", "black" to "AMOLED black").forEach { (mode, label) ->
+                            FilterChip(selected = themeMode == mode, onClick = { onThemeModeChange(mode) }, label = { Text(label) })
                         }
                     }
+                    Text("Color")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                        ColorTheme.entries.forEach { option ->
+                            FilterChip(
+                                selected = !dynamicColor && ColorTheme.of(colorTheme) == option,
+                                onClick = { onColorThemeChange(option.key) },
+                                label = { Text(option.label) },
+                                leadingIcon = {
+                                    Box(Modifier.size(14.dp).background(if (dark) option.dark.primary else option.light.primary, CircleShape))
+                                }
+                            )
+                        }
+                    }
+                    Text(
+                        "Appearance is saved on this device.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -259,7 +277,14 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Speculative decoding / MTP")
+                        Column(Modifier.weight(1f)) {
+                            Text("Speculative decoding / MTP")
+                            Text(
+                                "LiteRT models with a built-in drafter only. It guesses several words ahead to reply faster.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Switch(
                             checked = speculativeDecodingEnabled,
                             onCheckedChange = onSpeculativeDecodingChange

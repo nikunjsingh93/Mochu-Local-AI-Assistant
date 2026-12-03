@@ -40,6 +40,7 @@ namespace {
 constexpr int BATCH_SIZE = 512;
 // The prompt is read in pieces this big so the app can show how far along it is.
 constexpr int PREFILL_CHUNK = 32;
+constexpr size_t MAX_CHECKPOINTS = 3;
 
 // Return codes shared with LlamaCppNative.kt.
 constexpr int SEND_OK = 0;
@@ -58,6 +59,12 @@ const char *const CPU_VARIANTS[] = {
         "libggml-cpu-android_armv8.0_1.so",
 };
 
+// A copy, in RAM, of the memory that can't be rewound, taken after n_tokens tokens of the chat.
+struct Checkpoint {
+    size_t n_tokens = 0;
+    std::vector<uint8_t> data;
+};
+
 struct Session {
     llama_model *model = nullptr;
     llama_context *ctx = nullptr;
@@ -68,6 +75,10 @@ struct Session {
 
     std::vector<common_chat_msg> messages;
     std::vector<llama_token> cached;  // tokens currently in the KV cache (sequence 0)
+    // Hybrid, recurrent and sliding-window models (LFM, Qwen3.5, Gemma) can't just drop the end of their cache, and a
+    // follow-up's prompt differs from it where the last reply was written. They keep checkpoints to go back to.
+    bool needs_checkpoints = false;
+    std::vector<Checkpoint> checkpoints;  // oldest (shortest) first
     std::string reply;                // assistant reply being generated
     std::string pending;              // trailing bytes of an incomplete UTF-8 character
     int max_output = 0;
@@ -156,22 +167,55 @@ std::string render_chat(Session *s) {
     }
 }
 
-// How many leading tokens of [tokens] belong to the system message alone (0 if it can't be told).
-size_t system_prefix_tokens(Session *s, const std::vector<llama_token> &tokens) {
+// How many leading tokens of [tokens] belong to the first [count] messages alone (0 if it can't be told).
+size_t template_prefix_tokens(Session *s, const std::vector<llama_token> &tokens, size_t count) {
     try {
         common_chat_templates_inputs inputs;
-        inputs.messages = {s->messages.front()};
+        inputs.messages.assign(s->messages.begin(), s->messages.begin() + static_cast<long>(count));
         inputs.add_generation_prompt = false;
         inputs.enable_thinking = s->thinking;
         inputs.use_jinja = true;
         const std::string text = common_chat_templates_apply(s->templates.get(), inputs).prompt.str();
-        const std::vector<llama_token> sys = common_tokenize(s->ctx, text, true, true);
+        const std::vector<llama_token> part = common_tokenize(s->ctx, text, true, true);
         size_t n = 0;
-        while (n < sys.size() && n < tokens.size() && sys[n] == tokens[n]) n++;
+        while (n < part.size() && n < tokens.size() && part[n] == tokens[n]) n++;
         return n;
     } catch (const std::exception &) {
         return 0;
     }
+}
+
+// Remembers the state after the first [at] cached tokens. Only the part that can't be rewound is copied.
+void save_checkpoint(Session *s, size_t at) {
+    while (!s->checkpoints.empty() && s->checkpoints.back().n_tokens >= at) s->checkpoints.pop_back();
+    Checkpoint point;
+    point.n_tokens = at;
+    point.data.resize(llama_state_seq_get_size_ext(s->ctx, 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+    if (point.data.empty()) return;
+    const size_t got = llama_state_seq_get_data_ext(s->ctx, point.data.data(), point.data.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    if (got == 0) return;
+    point.data.resize(got);
+    if (s->checkpoints.size() >= MAX_CHECKPOINTS) s->checkpoints.erase(s->checkpoints.begin());
+    LOGi("Checkpoint at %zu tokens (%.1f MB).", at, got / 1e6);
+    s->checkpoints.push_back(std::move(point));
+}
+
+// Cuts the cache back to at most [n_keep] tokens using the newest checkpoint that fits. Returns the tokens kept;
+// with no usable checkpoint the cache is emptied and 0 returned.
+size_t rewind_to_checkpoint(Session *s, size_t n_keep) {
+    llama_memory_t mem = llama_get_memory(s->ctx);
+    while (!s->checkpoints.empty() && s->checkpoints.back().n_tokens > n_keep) s->checkpoints.pop_back();
+    if (!s->checkpoints.empty()) {
+        const Checkpoint &point = s->checkpoints.back();
+        if (llama_state_seq_set_data_ext(s->ctx, point.data.data(), point.data.size(), 0, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) > 0 &&
+            llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(point.n_tokens), -1)) {
+            return point.n_tokens;
+        }
+        LOGw("Could not go back to the checkpoint at %zu tokens.", point.n_tokens);
+    }
+    llama_memory_clear(mem, false);
+    s->checkpoints.clear();
+    return 0;
 }
 
 // Keeps the newest few saved system-prompt caches of this model; each is a few MB to tens of MB.
@@ -272,6 +316,7 @@ int send_with_images(Session *s, const std::string &text, const std::vector<std:
 
     llama_memory_t mem = llama_get_memory(s->ctx);
     llama_memory_clear(mem, false);
+    s->checkpoints.clear();
     s->cached.clear();
     llama_pos new_n_past = 0;
     const int32_t res = mtmd_helper_eval_chunks(s->mtmd, s->ctx, chunks, 0, 0, BATCH_SIZE, true, &new_n_past);
@@ -279,6 +324,7 @@ int send_with_images(Session *s, const std::string &text, const std::vector<std:
     if (res != 0) {
         LOGe("Image prompt eval failed (%d).", res);
         llama_memory_clear(mem, false);
+        s->checkpoints.clear();
         s->messages.pop_back();
         return SEND_DECODE_FAILED;
     }
@@ -711,6 +757,8 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
         else s->kv_fixed += bytes;
     }
     g_kv_lines.clear();
+    // This runs a tiny decode and empties the cache again.
+    s->needs_checkpoints = common_context_can_seq_rm(ctx) != COMMON_CONTEXT_SEQ_RM_TYPE_PART || llama_model_n_swa(model) > 0;
     s->batch = common_batch(ctx);
     try {
         s->templates = common_chat_templates_init(model, "");
@@ -836,19 +884,31 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
     if (n_keep == tokens.size()) n_keep--;  // decode at least one token so there are logits to sample from
 
     llama_memory_t mem = llama_get_memory(s->ctx);
-    if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(n_keep), -1)) {
+    if (s->needs_checkpoints && n_keep < s->cached.size()) {
+        n_keep = rewind_to_checkpoint(s, n_keep);
+    } else if (!llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(n_keep), -1)) {
         // Some caches (recurrent / sliding-window) can't drop a partial range; start clean.
         llama_memory_clear(mem, false);
         n_keep = 0;
     }
     s->cached.resize(n_keep);
+    LOGi("Prompt of %zu tokens: %zu already in the cache, %zu to read.", tokens.size(), n_keep, tokens.size() - n_keep);
+
+    // Where to be able to come back to next time: just before this message and just after it.
+    std::vector<size_t> marks;
+    if (s->needs_checkpoints) {
+        for (const size_t count : {s->messages.size() - 1, s->messages.size()}) {
+            const size_t at = count > 0 ? template_prefix_tokens(s, tokens, count) : 0;
+            if (at > 0 && at < tokens.size() && (marks.empty() || at > marks.back())) marks.push_back(at);
+        }
+    }
 
     // A fresh chat starts with the same system prompt every time. Its cache is kept on disk, so the
     // prompt is read once rather than at the start of every chat (slow on big models).
     size_t sys_len = 0;
     std::string sys_file;
     if (n_keep == 0 && !s->cache_base.empty() && !s->messages.empty() && s->messages.front().role == "system") {
-        sys_len = system_prefix_tokens(s, tokens);
+        sys_len = template_prefix_tokens(s, tokens, 1);
         if (sys_len >= 24 && sys_len < tokens.size()) {
             uint64_t h = 1469598103934665603ULL;
             auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ULL; };
@@ -872,6 +932,7 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
                 } else {
                     LOGw("Saved system prompt cache could not be used; reading it again.");
                     llama_memory_clear(mem, false);
+                    s->checkpoints.clear();
                     s->cached.clear();
                     std::filesystem::remove(sys_file, ec);
                 }
@@ -883,9 +944,15 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
 
     s->prefill_done = 0;
     s->prefill_total = static_cast<int>(tokens.size() - n_keep);
+    for (const size_t at : marks) {
+        if (at == n_keep) save_checkpoint(s, at);
+    }
     for (size_t i = n_keep, next = 0; i < tokens.size(); i = next) {
         size_t end = std::min(tokens.size(), i + PREFILL_CHUNK);
         if (!sys_file.empty() && i < sys_len) end = std::min(end, sys_len);  // stop where the system prompt ends, to save it
+        for (const size_t at : marks) {
+            if (at > i) end = std::min(end, at);
+        }
         next = end;  // the next piece starts where this one ended
         s->batch.clear();
         for (size_t j = i; j < end; j++) {
@@ -895,12 +962,14 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeSendUser(JNIEnv *env, jobject,
             LOGe("Prompt decode failed at token %zu.", i);
             llama_memory_clear(mem, false);
             s->cached.clear();
+            s->checkpoints.clear();
             s->messages.pop_back();
             s->prefill_total = 0;
             return SEND_DECODE_FAILED;
         }
         s->cached.insert(s->cached.end(), tokens.begin() + static_cast<long>(i), tokens.begin() + static_cast<long>(end));
         s->prefill_done = static_cast<int>(end - n_keep);
+        if (std::find(marks.begin(), marks.end(), end) != marks.end()) save_checkpoint(s, end);
         if (!sys_file.empty() && end == sys_len) {
             if (llama_state_seq_save_file(s->ctx, sys_file.c_str(), 0, tokens.data(), sys_len) > 0) {
                 LOGi("Saved the system prompt cache (%zu tokens).", sys_len);

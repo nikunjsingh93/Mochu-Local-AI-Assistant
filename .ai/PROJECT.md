@@ -133,7 +133,7 @@ When the owner says this, do steps 1-6 without asking for each one. It does **no
    tools/gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline --console=plain -q   # from Git Bash: MSYS_NO_PATHCONV=1 cmd.exe /c 'tools\gradle-vulkan.bat ...'
    ```
    Drop `--offline` on a machine that hasn't downloaded the dependencies. `keystore.properties` must exist, or the APK is unsigned (never print it).
-5. **Verify** `app/build/outputs/apk/release/app-release.apk`: `unzip -l` shows `libggml-hexagon.so` and five `libggml-htp-v*.so`; `apksigner verify --print-certs` shows `ad1dbbc3...`. The NPU APK was 131 MB without Vulkan; with it, expect about 21 MB more.
+5. **Verify** `app/build/outputs/apk/release/app-release.apk`: `unzip -l` shows `libggml-hexagon.so` and five `libggml-htp-v*.so`; `apksigner verify --print-certs` shows `ad1dbbc3...`. This APK is about 137 MB with Vulkan included.
 6. **Install** only when the owner isn't using the phone (`adb -s <serial> shell dumpsys activity activities | grep topResumedActivity` shows what is in front; if unsure, ask):
    ```sh
    adb -s <serial> install -r app/build/outputs/apk/release/app-release.apk
@@ -231,6 +231,9 @@ Installing the GitHub release over this build removes the NPU option.
 - **Price history is only Mochu's own checks.** Points within 10 minutes replace each other. A store's "typical/list price" is read from labeled text on the page and shown as a reference, not as a history point.
 - **Task, timer, reminder and memory commands are parsed by the app.** Models often claim they set a reminder when they didn't, so these never go to the model.
 - **The Models page has a fixed order:** "Loaded model" first, then LiteRT, then GGUF, then Image generation. Using a model scrolls up to Loaded model.
+- **Follow-up turns and cache checkpoints** (`llama_bridge.cpp`): each turn re-renders the whole chat and keeps the cached prefix that still matches. Plain KV models just drop the tail. Recurrent/hybrid models (LFM, Qwen3.5/3.6, Ornith) can't, and the next prompt differs where the last reply was written (templates re-render it), so the old code cleared everything and re-read the whole chat. Like llama-server, we now copy the non-rewindable part (`LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY`) to RAM just before and just after each user message (`MAX_CHECKPOINTS` 3), restore the newest one that fits, and re-read from there (normally the last reply plus the new message). Used when `common_context_can_seq_rm` is not `PART` or the model has a sliding window (Gemma). Any `llama_memory_clear` must also clear `checkpoints`. Logcat tag `ondevice-llama`: "Prompt of N tokens: R already in the cache, M to read." and "Checkpoint at ...".
+  - Full re-reads that remain by design: model unloaded (idle auto-unload defaults to 60 s), stopped or failed reply, web or document turn, photo turn and the one after it, rich-card extraction, nearly full window, changed memory or thinking settings.
+- **Appearance** (`ui/theme/Theme.kt`, `OnDeviceRoot`): pref `themeMode` (system, light, dark, black = pure black AMOLED) and `colorTheme` (`ColorTheme` keys) in the `settings` preferences of each device; nothing syncs them. `brandColors` builds the scheme (Indigo is the original palette, others tint surfaces), `pureBlack()` is applied on top, also over wallpaper colors. The live thinking preview has a fixed height on purpose: a changing height made the screen bob. The Speculative decoding / MTP switch affects LiteRT only.
 - **KV cache options are F16 and Q8_0 only.** Q4_0 was removed because it hurt answer quality.
 - **Qwen2.5 Coder was removed** from the catalog.
 - **Imported models** each get their own file in `models/imported/`. Several can coexist.

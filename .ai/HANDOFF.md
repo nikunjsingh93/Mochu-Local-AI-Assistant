@@ -2,6 +2,22 @@
 
 **Hexagon:** how to rebuild its libraries, and why they aren't in git, is in `.ai/PROJECT.md` under "Hexagon NPU libraries (optional)". The code is committed as `617883d` (the "NOT committed" heading below is older).
 
+## 2026-12-03: follow-up re-reading, thinking jitter, themes (NOT committed; installed on the S26)
+
+- **Re-reading:** owner saw it on Qwen3.5 4B. Cause: hybrid caches can't be partly removed, so `nativeSendUser` cleared everything. Fix: cache checkpoints (PROJECT.md "Follow-up turns and cache checkpoints"). LiteRT code unchanged.
+  - S26, Qwen3.5 4B, CPU: turn 1 read 353/353 (TTFT 4.87 s); turn 2 reused 348/409, read 61 (0.97 s); turn 3 reused 404/462, read 58 (1.06 s). Each checkpoint 52.7 MB, at most 3. Gemma GGUF and LFM were not run.
+- **Thinking jitter:** the live preview in `ThinkingSection` now has a fixed height, newest text at the bottom, no size animation while live. Screenshots during a reply showed the card keeping its size and position.
+- **Themes:** theme mode adds `black` ("AMOLED black"); `ColorTheme` (7 colors) saved as pref `colorTheme`; picking one turns wallpaper colors off. `ThemeTest` added. On the S26, AMOLED + Forest survived a force-stop; then restored to System + Indigo. Light mode and the other colors were not looked at on the phone.
+- **MTP switch:** only the LiteRT engine uses it; added a caption saying so.
+- Ran: `tools\gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline` with `hexagon-libs/` present: exit 0, 120 tests, 0 failures; APK 137,313,128 bytes, `install -r` on the S26. The owner asked to keep the test chat (moon/Mars/Venus/Jupiter).
+- Next: commit when the owner asks (never the dirty `llama.cpp` submodule).
+
+## 2026-12-02 (after 2.4.8): NPU build of 2.4.8 installed on the S26 (note not committed)
+
+- v2.4.8 published: https://github.com/nikunjsingh93/Mochu-Local-AI-Assistant/releases/tag/v2.4.8 (commit `8811da8`; asset checksum matched the local APK).
+- Followed the runbook for the S26 (`SM8850`): library stamp matched, `tools\gradle-vulkan.bat` with `hexagon-libs/` present (exit 0), APK 137,294,768 bytes with Hexagon, OpenCL and Vulkan, certificate `ad1dbbc3`, `install -r` succeeded; installed library folder lists `libggml-hexagon.so`, the five `htp` files and `libggml-vulkan.so`. The app was not opened and no model was run on this build. Vulkan has not been tried on the S26 in the app.
+- The Pixel still has the 2.4.7 Vulkan test build.
+
 ## 2026-12-02 (release): v2.4.8 with Vulkan, without the Hexagon libraries
 
 - Built with `tools\gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline` with `hexagon-libs/` moved aside: exit 0, 117 tests, 0 failures. APK 215,576,568 bytes, versionCode 44, certificate `ad1dbbc3`, `libggml-vulkan.so` and `libggml-opencl.so` inside, no Hexagon files, `extractNativeLibs=false`. This exact APK was not installed; the Pixel test used the same code at version 2.4.7.

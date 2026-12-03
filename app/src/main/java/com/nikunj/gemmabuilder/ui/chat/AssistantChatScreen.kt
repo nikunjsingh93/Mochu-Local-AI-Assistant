@@ -1,5 +1,9 @@
 package com.nikunj.gemmabuilder
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -662,7 +666,8 @@ fun ThinkingSection(thinking: String, seconds: Int, live: Boolean, fontScale: Fl
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize()
+            // Not while it streams: easing every small change makes the screen bob.
+            .then(if (live) Modifier else Modifier.animateContentSize())
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(
@@ -697,13 +702,17 @@ fun ThinkingSection(thinking: String, seconds: Int, live: Boolean, fontScale: Fl
             if (expanded && thinking.isNotBlank()) {
                 val muted = MaterialTheme.colorScheme.onSurfaceVariant
                 if (live) {
-                    // Only the latest lines while it streams, so the card doesn't keep growing.
-                    RichMarkdown(
-                        thinking.lines().filter { it.isNotBlank() }.takeLast(6).joinToString("\n"),
-                        fontScale * 0.85f,
-                        color = muted,
-                        modifier = Modifier.padding(start = 28.dp, top = 4.dp, bottom = 4.dp)
-                    )
+                    // Only the latest lines while it streams, in a window of fixed height: the newest text stays
+                    // at the bottom and the card never changes size, so the screen holds still.
+                    val window = with(LocalDensity.current) { (120 * fontScale).sp.toDp() }
+                    Box(Modifier.padding(start = 28.dp, top = 4.dp, bottom = 4.dp).fillMaxWidth().height(window).clipToBounds()) {
+                        RichMarkdown(
+                            thinking.lines().filter { it.isNotBlank() }.takeLast(8).joinToString("\n"),
+                            fontScale * 0.85f,
+                            color = muted,
+                            modifier = Modifier.fillMaxWidth().wrapContentHeight(Alignment.Bottom, unbounded = true)
+                        )
+                    }
                 } else {
                     RichMarkdown(
                         thinking,

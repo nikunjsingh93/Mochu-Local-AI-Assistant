@@ -1,5 +1,6 @@
 package com.nikunj.gemmabuilder
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.CompositionLocalProvider
@@ -98,6 +99,8 @@ fun OnDeviceApp(
     onThemeModeChange: (String) -> Unit,
     dynamicColor: Boolean,
     onDynamicColorChange: (Boolean) -> Unit,
+    colorTheme: String,
+    onColorThemeChange: (String) -> Unit,
     vm: BuilderViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -264,7 +267,9 @@ fun OnDeviceApp(
             bottomBar = {
                 // Hidden while typing so the composer sits directly on the keyboard.
                 if (!keyboardOpen) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    // On the pure black theme the bar is black too.
+                    val background = MaterialTheme.colorScheme.background
+                    NavigationBar(containerColor = if (background == Color.Black) background else MaterialTheme.colorScheme.surfaceContainerLow) {
                         AppTab.entries.forEach { item ->
                             NavigationBarItem(
                                 selected = tab == item,
@@ -411,6 +416,8 @@ fun OnDeviceApp(
             codeFontScale = state.codeFontScale,
             themeMode = themeMode,
             dynamicColor = dynamicColor,
+            colorTheme = colorTheme,
+            onColorThemeChange = onColorThemeChange,
             backendPreference = state.backendPreference,
             speculativeDecodingEnabled = state.speculativeDecodingEnabled,
             autoUnloadSeconds = state.autoUnloadSeconds,
