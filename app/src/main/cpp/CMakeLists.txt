@@ -45,6 +45,36 @@ set(OpenCL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/opencl CACHE PATH "" FORCE)
 set(OpenCL_LIBRARY ${OPENCL_STUB_DIR}/libOpenCL.so CACHE FILEPATH "" FORCE)
 set(GGML_OPENCL_TARGET_VERSION 300 CACHE STRING "" FORCE)
 
+# Vulkan: an experimental GPU choice for phones without Qualcomm's OpenCL (loaded only when picked in Settings).
+# Its shaders are compiled by a small program that runs on the build computer, so a host C++ compiler is needed besides
+# the NDK's glslc. On Windows that means building from a Visual Studio environment (tools/gradle-vulkan.bat). Without
+# one the app is still built, just without Vulkan.
+set(VULKAN_HEADERS_DIR ${CMAKE_CURRENT_LIST_DIR}/Vulkan-Headers/include)
+set(SPIRV_HEADERS_DIR ${CMAKE_CURRENT_LIST_DIR}/SPIRV-Headers/include)
+if (CMAKE_HOST_WIN32)
+    find_program(MOCHU_HOST_CXX NAMES cl NO_CMAKE_FIND_ROOT_PATH)
+    if (NOT DEFINED ENV{INCLUDE})
+        set(MOCHU_HOST_CXX MOCHU_HOST_CXX-NOTFOUND)
+    endif()
+else()
+    find_program(MOCHU_HOST_CXX NAMES g++ clang++ NO_CMAKE_FIND_ROOT_PATH)
+endif()
+find_program(MOCHU_GLSLC NAMES glslc PATHS ${ANDROID_NDK}/shader-tools/${ANDROID_HOST_TAG} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+if (MOCHU_HOST_CXX AND MOCHU_GLSLC AND EXISTS ${VULKAN_HEADERS_DIR}/vulkan/vulkan.hpp AND EXISTS ${SPIRV_HEADERS_DIR}/spirv)
+    set(GGML_VULKAN ON)
+    set(Vulkan_INCLUDE_DIR ${VULKAN_HEADERS_DIR} CACHE PATH "" FORCE)
+    set(Vulkan_GLSLC_EXECUTABLE ${MOCHU_GLSLC} CACHE FILEPATH "" FORCE)
+    # llama.cpp asks for SPIR-V headers as a CMake package; the submodule only needs this much of one.
+    set(SPIRV_CONFIG_DIR ${CMAKE_BINARY_DIR}/spirv-headers-config)
+    file(WRITE ${SPIRV_CONFIG_DIR}/SPIRV-HeadersConfig.cmake
+         "if (NOT TARGET SPIRV-Headers::SPIRV-Headers)\n  add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)\n  set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES INTERFACE_INCLUDE_DIRECTORIES \"${SPIRV_HEADERS_DIR}\")\nendif()\n")
+    set(SPIRV-Headers_DIR ${SPIRV_CONFIG_DIR} CACHE PATH "" FORCE)
+    set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
+else()
+    set(GGML_VULKAN OFF)
+    message(WARNING "Building without Vulkan: no host C++ compiler, glslc or header submodules (see .ai/PROJECT.md)")
+endif()
+
 set(LLAMA_SRC ${CMAKE_CURRENT_LIST_DIR}/llama.cpp)
 # Bonsai (Prism ternary) GGUF files use a tensor type, PTQ1_0 (id 143), that upstream llama.cpp does not have.
 # patches/ptq1_0.patch adds it (type, decoder and an ARM NEON dot product) to the submodule's working tree.

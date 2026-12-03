@@ -6,3 +6,11 @@
 	path = imagegen/src/main/cpp/stable-diffusion.cpp
 	url = https://github.com/leejet/stable-diffusion.cpp
 	shallow = true
+[submodule "app/src/main/cpp/Vulkan-Headers"]
+	path = app/src/main/cpp/Vulkan-Headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers.git
+	shallow = true
+[submodule "app/src/main/cpp/SPIRV-Headers"]
+	path = app/src/main/cpp/SPIRV-Headers
+	url = https://github.com/KhronosGroup/SPIRV-Headers.git
+	shallow = true

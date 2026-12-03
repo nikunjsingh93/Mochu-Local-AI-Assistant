@@ -555,7 +555,7 @@ private fun GpuChoice(current: GpuMode, onChange: (GpuMode) -> Unit) {
         }
         Text(
             "Off keeps everything on the CPU, which is best for short chats. Auto uses the GPU on Snapdragon phones (OpenCL): it can read very long prompts faster, " +
-                "but short chats start slower and replies are not faster. Vulkan is not included in this version yet, so choosing it runs on the CPU. Models too big for memory always use the CPU. If the GPU can't start, the CPU is used." +
+                "but short chats start slower and replies are not faster. Vulkan is an experimental choice for other phones' GPUs and may be slower than the CPU. Models too big for memory always use the CPU. If the GPU can't start, the CPU is used." +
                 if (hexagon) " Hexagon uses the Snapdragon NPU for models up to about 2.5 GB, with an 8K context; it is experimental." else "",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant

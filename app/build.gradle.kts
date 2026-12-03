@@ -47,8 +47,8 @@ android {
         minSdk = 31
         // Google Play requires API 36 for new apps and updates from August 31, 2026.
         targetSdk = 36
-        versionCode = 43
-        versionName = "2.4.7"
+        versionCode = 44
+        versionName = "2.4.8"
 
         ndk {
             // On-device models only run on 64-bit Arm phones; this also drops the x86/armv7 copies
@@ -80,6 +80,8 @@ android {
 
     externalNativeBuild {
         cmake {
+            // Vulkan's shader build nests deeply; on Windows a short folder keeps paths under the compiler's limit.
+            providers.gradleProperty("mochu.cxxDir").orNull?.let { buildStagingDirectory = file(it) }
             path("src/main/cpp/CMakeLists.txt")
             version = "3.31.6"
         }

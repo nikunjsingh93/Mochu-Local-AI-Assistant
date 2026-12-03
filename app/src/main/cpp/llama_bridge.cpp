@@ -638,7 +638,9 @@ Java_com_nikunj_gemmabuilder_LlamaCppNative_nativeLoad(JNIEnv *env, jobject, jst
                 if (reg) {
                     for (size_t d = 0; d < ggml_backend_reg_dev_count(reg); ++d) {
                         ggml_backend_dev_t dev = ggml_backend_reg_dev_get(reg, d);
-                        if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU) { gpu = dev; break; }
+                        // Phone GPUs that share memory with the CPU report as integrated (Vulkan on Mali does).
+                        const auto type = ggml_backend_dev_type(dev);
+                        if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) { gpu = dev; break; }
                     }
                 }
                 if (gpu) {

@@ -2,6 +2,17 @@
 
 **Hexagon:** how to rebuild its libraries, and why they aren't in git, is in `.ai/PROJECT.md` under "Hexagon NPU libraries (optional)". The code is committed as `617883d` (the "NOT committed" heading below is older).
 
+## 2026-12-02 (release): v2.4.8 with Vulkan, without the Hexagon libraries
+
+- Built with `tools\gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline` with `hexagon-libs/` moved aside: exit 0, 117 tests, 0 failures. APK 215,576,568 bytes, versionCode 44, certificate `ad1dbbc3`, `libggml-vulkan.so` and `libggml-opencl.so` inside, no Hexagon files, `extractNativeLibs=false`. This exact APK was not installed; the Pixel test used the same code at version 2.4.7.
+
+## 2026-12-02 (night): Vulkan added to the build and tested on the Pixel 8 Pro (released in 2.4.8)
+
+- **Changes:** submodules `Vulkan-Headers` and `SPIRV-Headers`, Vulkan wiring in `CMakeLists.txt`, `tools/gradle-vulkan.bat`, `mochu.cxxDir` in `app/build.gradle.kts`, integrated GPUs accepted in `llama_bridge.cpp`, setting text in `ModelDownloads.kt`, notes in PROJECT.md.
+- **Ran:** `tools\gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline` without Hexagon (exit 0; 117 tests passed on the first Vulkan build, the rebuild with the GPU-type fix also exit 0; APK 215,576,568 bytes with `libggml-vulkan.so`, no Hexagon files; copy at `C:/b/mochu-vulkan-test.apk`). Then plain `gradle assembleRelease` with Hexagon libs present: exit 0, no Vulkan, as intended.
+- **Pixel test:** see "Vulkan GPU option" in PROJECT.md. Works on Mali-G715, no faster than CPU.
+- **Pixel state:** Mochu updated 2.4.1 -> 2.4.7 test build (data kept). LFM2.5 1.2B downloaded (about 696 MB, left there). GPU setting back to Off, active model back to Gemma 4 E2B. My test chats deleted; older chats untouched. While scrolling I mis-tapped "Use" on an imported Qwen3.6-35B once; it was never loaded.
+
 ## 2026-12-02 (after release): NPU build-and-install runbook
 
 - Added to PROJECT.md: "Runbook: build and install the NPU version on <phone>", and why Vulkan is missing. Wrote `hexagon-libs/BUILT_FROM` (llama.cpp commit and patch hashes; local, gitignored).

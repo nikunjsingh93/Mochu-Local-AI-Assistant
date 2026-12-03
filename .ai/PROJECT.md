@@ -90,6 +90,7 @@ Paths are under `app/src/main/java/com/nikunj/gemmabuilder/`.
   ```
   gradle testReleaseUnitTest assembleRelease --console=plain -q
   ```
+  - For a build that includes Vulkan, use `tools\gradle-vulkan.bat` instead (see "Vulkan GPU option").
   - Set `ANDROID_HOME` to the Android SDK (on the owner's machine, `C:\Users\Nikunj\Android\Sdk`).
   - There's no Gradle wrapper on that machine. `gradle` on the Bash PATH is 8.14.8 (`C:/Gradle/gradle-8.14.8`) and builds with `--offline`; AGP 8.12.1 needs Gradle 8.13 or newer.
 - **APK output:** `app/build/outputs/apk/release/app-release.apk`. It's signed only when `keystore.properties` exists.
@@ -105,7 +106,7 @@ Paths are under `app/src/main/java/com/nikunj/gemmabuilder/`.
   The owner's test devices (see HANDOFF.md › Additional Context) are a Samsung S26 Ultra (SM-S948U1), a Pixel 8 Pro, a Lenovo Idea Tab Pro (TB390FU) and an onn 8 Core tablet (model number 36018340), all over wireless adb. The S25 is gone.
 - **Release flow** (only when the owner asks):
   1. Bump `versionCode`/`versionName` in `app/build.gradle.kts` and in the README's Build Notes.
-  2. Build and verify the signature.
+  2. Build with `tools\gradle-vulkan.bat`, with `hexagon-libs/` moved aside; verify the signature and that `libggml-vulkan.so` is in the APK.
   3. Commit and push to `main`.
   4. Create the release:
      ```
@@ -129,10 +130,10 @@ When the owner says this, do steps 1-6 without asking for each one. It does **no
 4. **Build:**
    ```sh
    export ANDROID_HOME='C:\Users\Nikunj\Android\Sdk'
-   gradle testReleaseUnitTest assembleRelease --offline --console=plain -q
+   tools/gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline --console=plain -q   # from Git Bash: MSYS_NO_PATHCONV=1 cmd.exe /c 'tools\gradle-vulkan.bat ...'
    ```
    Drop `--offline` on a machine that hasn't downloaded the dependencies. `keystore.properties` must exist, or the APK is unsigned (never print it).
-5. **Verify** `app/build/outputs/apk/release/app-release.apk`: `unzip -l` shows `libggml-hexagon.so` and five `libggml-htp-v*.so`; `apksigner verify --print-certs` shows `ad1dbbc3...`. This APK is about 131 MB.
+5. **Verify** `app/build/outputs/apk/release/app-release.apk`: `unzip -l` shows `libggml-hexagon.so` and five `libggml-htp-v*.so`; `apksigner verify --print-certs` shows `ad1dbbc3...`. The NPU APK was 131 MB without Vulkan; with it, expect about 21 MB more.
 6. **Install** only when the owner isn't using the phone (`adb -s <serial> shell dumpsys activity activities | grep topResumedActivity` shows what is in front; if unsure, ask):
    ```sh
    adb -s <serial> install -r app/build/outputs/apk/release/app-release.apk
@@ -188,7 +189,14 @@ Installing the GitHub release over this build removes the NPU option.
 
 **Tested only on the Galaxy S26 Ultra (v81).** One short prompt each: Qwen3.5-4B Q4_0 22.5 tok/s and 0.80 s to first token (CPU 13.5, 5.60 s); LFM3 1.7B Q4_0 about 56 tok/s and 0.29 s (CPU 45.5, 0.10 s). Open: long prompts, load time, other Snapdragon generations, and building the libraries for releases automatically.
 
-**Vulkan is not in the app**, although the GPU setting offers it (it falls back to CPU). Only OpenCL was wired into `CMakeLists.txt`. llama.cpp's Vulkan backend also compiles its shaders with a tool built for the PC, so it needs a host C++ compiler and SPIRV-Headers / `vulkan.hpp` besides the NDK's `glslc`; the benchmark build did this by hand (`vcvarsall arm64`, short path `C:/b/vk`). On the S26 it was no faster than CPU. It might help non-Snapdragon GPUs, where there is no OpenCL path, but that is untested. To finish the option: set `GGML_VULKAN` in the app build with that host toolchain, or remove the choice.
+## Vulkan GPU option (experimental)
+
+- **Build with `tools\gradle-vulkan.bat testReleaseUnitTest assembleRelease --offline`** (Windows). Vulkan compiles its shaders with a program built for the PC, so it needs Visual Studio Build Tools with C++; the script enters that environment, runs Gradle with `--no-daemon` and puts the native build in `C:/b/cxx` (short paths). Plain `gradle` on Windows still works but **leaves Vulkan out** (CMake warning only). On Linux or macOS plain `gradle` includes it if `g++`/`clang++` is on the PATH (not tried).
+- Headers are submodules: `app/src/main/cpp/Vulkan-Headers` (v1.4.369) and `SPIRV-Headers`; `glslc` comes from the NDK. Wiring is in `app/src/main/cpp/CMakeLists.txt`.
+- **Always check a release APK:** `unzip -l app-release.apk | grep libggml-vulkan`. It adds about 21 MB (APK 215.6 MB without Hexagon).
+- `llama_bridge.cpp` must accept `GGML_BACKEND_DEVICE_TYPE_IGPU`: phone GPUs report as integrated, and accepting only `GPU` silently fell back to the CPU.
+- **Measured on the Pixel 8 Pro (Mali-G715, LFM2.5 1.2B Q4_0, one run each):** all 17 layers on the GPU, no crash, but not faster. Short prompt, cold: Vulkan 1.68 s to first token, 23.7 tok/s; CPU 2.49 s, 25.3. Warm: Vulkan 0.81 s, 22.5; CPU 0.22 s, 25.0. Longer prompt (about 720 tokens of context in all): Vulkan 6.63 s, 22.6, total 10.2 s; CPU 2.48 s, 20.3, total 7.7 s. Kept because other GPUs may do better; not tried on any other.
+- Open: a driver that crashes natively would crash the app, and the saved setting is applied again on the next load; there is no automatic switch back to Off.
 
 ## Important Decisions
 
